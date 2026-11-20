@@ -31,6 +31,7 @@ $planesData = $planesData ?? ['individual' => [], 'senior' => [], 'benefits_summ
 ?>
 
 <div class="dashboard-asesor">
+    <?= $this->render('_welcome-video') ?>
 
     <!-- Welcome Banner -->
     <div class="row mb-4">

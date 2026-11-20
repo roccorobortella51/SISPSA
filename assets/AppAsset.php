@@ -41,6 +41,7 @@ class AppAsset extends AssetBundle
         'vendors/iconic-fonts/font-awesome/css/all.min.css',
         'css/iconos.css.map',
         'https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15.4/css/all.min.css',
+        'css/global-typography.css',
         //'css/affiliation-pdf.css'
     ];
    public $js = [

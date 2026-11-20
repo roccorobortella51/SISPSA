@@ -574,6 +574,7 @@ $this->registerCssFile('https://cdnjs.cloudflare.com/ajax/libs/font-awesome/5.15
 </style>
 
 <div class="dashboard-sispsa">
+    <?= $this->render('_welcome-video') ?>
     <!-- Header -->
     <div class="dashboard-header">
         <div class="row align-items-center">

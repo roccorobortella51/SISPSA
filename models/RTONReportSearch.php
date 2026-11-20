@@ -25,6 +25,32 @@ class RTONReportSearch extends Model
     const DATE_RANGE_THIS_YEAR = 'this_year';
     const DATE_RANGE_LAST_YEAR = 'last_year';
 
+    /**
+     * Approved Sudeaseg authorizations per Acta N°020-2026 (17/08/2026).
+     *
+     * Any asesor whose `registro_corredor_actividad_aseguradora` is NOT in
+     * this list is treated as a direct-channel sale in the RTON export and
+     * labeled DIRECTO / CDS-01. Comparison is normalized (uppercase, trimmed,
+     * spaces/dashes removed), so casing and formatting in the DB do not
+     * matter — only the underlying code does.
+     *
+     * Source: "ACTA N°020-2026 APROBACIÓN DE LOS INTERMEDIARIOS, AGENTES
+     * Y CORREDORES.pdf" — 11 approved intermediaries.
+     */
+    private const APPROVED_SUDEASEG_CODES = [
+        'AAA002344', // E-001   CARLOS RODRIGUEZ        V-11.806.556
+        'AAA002317', // AE-002  AURIDIGMAR LAGUNA      V-18.292.289
+        'CAA00341',  // CA-003  MANUEL BRETT           V-4.104.003
+        'AAA002287', // AE-004  GONZALO PÉREZ          V-19.812.688
+        'CAA002691', // CA-005  ANGEL SIBULO           V-4.331.185
+        'AAA002286', // AE-006  SANDINO FERRER         V-11.605.587
+        'AAA002313', // AE-007  WILVER MORENO          V-15.624.614
+        'CAA003862', // CA-008  JENIFER TOVAR          V-14.923.420
+        'CAA001337', // CA-009  WILLIAM SIGALA         V-7.044.566
+        'CAA001445', // CA-010  NANCY SEQUERA          V-4.461.076
+        'CS10814',   // CS-011  DOUGLAS MENDOZA        V-6.297.073
+    ];
+
     public function rules()
     {
         return [
@@ -241,8 +267,58 @@ class RTONReportSearch extends Model
     }
 
     /**
+     * Normalize a Sudeaseg authorization code for comparison.
+     *
+     * Strips whitespace and dashes, uppercases, so "AAA-002344",
+     * "aaa 002344", " AAA-002344 " and "AAA002344" all compare equal.
+     */
+    private function normalizeSudeasegCode(?string $code): string
+    {
+        return preg_replace('/[\s\-]+/', '', mb_strtoupper(trim((string)$code), 'UTF-8'));
+    }
+
+    /**
+     * True only when the asesor's Sudeaseg authorization appears in
+     * Acta N°020-2026. Anything else (blank, typo, revoked code,
+     * non-approved agent) is a direct-channel sale for RTON purposes.
+     */
+    private function isApprovedIntermediary(?string $sudeasegCode): bool
+    {
+        $normalized = $this->normalizeSudeasegCode($sudeasegCode);
+
+        return $normalized !== ''
+            && in_array($normalized, self::APPROVED_SUDEASEG_CODES, true);
+    }
+    /**
      * Get all RTON data for export - Organized by Clinic
-     * MODIFIED: Now includes "Anulado" contracts (removed the exclusion filter)
+     *
+     * ════════════════════════════════════════════════════════════════
+     * CORPORATE AFFILIATE SUPPORT (2026-11-05)
+     * ════════════════════════════════════════════════════════════════
+     *
+     * Corporate detection is data-driven — NOT based on `tipo_pago`:
+     *
+     *     isCorporate = (user_datos.user_datos_type_id === 2)
+     *                && (user_datos.afiliado_corporativo_id IS NOT NULL)
+     *                && (corporativos row exists for that id)
+     *
+     * For CORPORATE affiliates, the CONTRACTOR columns are taken from
+     * the corporation row:
+     *
+     *     NÚMERO DE IDENTIFICACIÓN DEL CONTRATANTE → corporativos.rif
+     *     NOMBRE O RAZÓN SOCIAL DEL CONTRATANTE    → corporativos.nombre
+     *
+     * The BENEFICIARIO column then reflects the INSURED PERSON (the
+     * affiliate themselves) as "TIPO-CEDULA | NOMBRES APELLIDOS".
+     *
+     * For INDIVIDUAL affiliates, behavior is unchanged:
+     *
+     *     Contractor = the affiliate themselves (or the "different
+     *                  contractor" fields if tiene_contratante_diferente=1)
+     *     BENEFICIARIO = '0'
+     *
+     * No filter on corporativos.deleted_at — soft-deleted corporations
+     * still surface in historical reports, matching the current behavior.
      */
     public function getRTONData($params)
     {
@@ -285,6 +361,8 @@ class RTONReportSearch extends Model
                 'ud.plan_id',
                 'ud.asesor_id',
                 'ud.estatus_solvente',
+                'ud.user_datos_type_id',
+                'ud.afiliado_corporativo_id',
 
                 'c.id as contrato_id',
                 'c.nrocontrato',
@@ -298,12 +376,23 @@ class RTONReportSearch extends Model
                 'clin.id as clinica_id',
                 'clin.nombre as clinica_nombre',
                 'clin.codigo_clinica as clinica_codigo',
+
+                // ── Corporation data (only populated for corporate affiliates) ──
+                'corp.id     as corp_id',
+                'corp.nombre as corp_nombre',
+                'corp.rif    as corp_rif',
             ])
             ->innerJoin(['ud' => 'user_datos'], 'ud.id = p.user_id')
-            // 🔧 MODIFIED: Removed "AND c.estatus != :anulado" to include ALL contracts
             ->leftJoin(['c' => 'contratos'], 'c.user_id = ud.id')
             ->leftJoin(['pl' => 'planes'], 'pl.id = COALESCE(ud.plan_id, c.plan_id)')
             ->leftJoin(['clin' => 'rm_clinica'], 'clin.id = ud.clinica_id')
+            // Join corporativos ONLY for corporate affiliates. The condition
+            // lives in the ON clause so individual affiliates still return
+            // a row (with NULL corp fields) rather than being dropped.
+            ->leftJoin(
+                ['corp' => 'corporativos'],
+                'corp.id = ud.afiliado_corporativo_id AND ud.user_datos_type_id = 2'
+            )
             ->where(['!=', 'p.estatus', 'Deleted'])
             ->orderBy(['clin.nombre' => SORT_ASC, 'p.fecha_pago' => SORT_DESC])
             ->asArray();
@@ -322,7 +411,7 @@ class RTONReportSearch extends Model
         $dataByClinic = [];
 
         foreach ($payments as $payment) {
-            $clinicId = $payment['clinica_id'] ?? 'Sin Clínica';
+            $clinicId   = $payment['clinica_id']   ?? 'Sin Clínica';
             $clinicName = $payment['clinica_nombre'] ?? 'Sin Clínica Asignada';
             $clinicCode = $payment['clinica_codigo'] ?: $clinicId;
 
@@ -332,90 +421,176 @@ class RTONReportSearch extends Model
                 ->one();
             $emergencyPhone = $emergencyContact ? $emergencyContact->telefono : '';
 
-            // Get asesor/intermediary info from AgenteFuerza
-            $intermediaryName = '';
-            $intermediaryCode = '';
+            // ---------------------------------------------------------------
+            // INTERMEDIARY RESOLUTION (whitelist-aware — unchanged)
+            // ---------------------------------------------------------------
+            $intermediaryName = 'DIRECTO';
+            $intermediaryCode = 'CDS-01';
+
             if (!empty($payment['asesor_id'])) {
                 $agenteFuerza = AgenteFuerza::findOne($payment['asesor_id']);
-                if ($agenteFuerza && $agenteFuerza->userDatos) {
-                    $intermediaryName = $agenteFuerza->userDatos->nombres . ' ' . $agenteFuerza->userDatos->apellidos;
-                    $intermediaryCode = $agenteFuerza->registro_corredor_actividad_aseguradora ?? '';
+
+                if (!$agenteFuerza || !$agenteFuerza->userDatos) {
+                    Yii::warning(
+                        "RTON: affiliate user_id={$payment['user_id']} has asesor_id={$payment['asesor_id']} "
+                            . "but agente_fuerza/user_datos could not be resolved; defaulting to DIRECTO/CDS-01.",
+                        'rton-report'
+                    );
+                } else {
+                    $sudeasegCode = $agenteFuerza->registro_corredor_actividad_aseguradora ?? '';
+
+                    if ($this->isApprovedIntermediary($sudeasegCode)) {
+                        $resolvedName = trim(
+                            ($agenteFuerza->userDatos->nombres ?? '') . ' ' .
+                                ($agenteFuerza->userDatos->apellidos ?? '')
+                        );
+
+                        if ($resolvedName !== '') {
+                            $intermediaryName = $resolvedName;
+                            $intermediaryCode = $sudeasegCode;
+                        } else {
+                            Yii::warning(
+                                "RTON: approved intermediary (Sudeaseg={$sudeasegCode}) for "
+                                    . "affiliate user_id={$payment['user_id']} has no name; "
+                                    . "defaulting to DIRECTO/CDS-01.",
+                                'rton-report'
+                            );
+                        }
+                    } else {
+                        Yii::warning(
+                            "RTON: affiliate user_id={$payment['user_id']} has asesor_id={$payment['asesor_id']} "
+                                . "with Sudeaseg authorization '{$sudeasegCode}' which is NOT in Acta N°020-2026; "
+                                . "defaulting to DIRECTO/CDS-01.",
+                            'rton-report'
+                        );
+                    }
                 }
             }
 
-            // Determine contratante data
-            $hasDiferentContractor = ($payment['tiene_contratante_diferente'] == 1);
+            // ===============================================================
+            // CONTRACTOR + BENEFICIARIO RESOLUTION
+            // ---------------------------------------------------------------
+            // Corporate  → contractor = corporation (rif + nombre)
+            //              beneficiario = the insured affiliate
+            // Individual → contractor = the affiliate (or the "different
+            //              contractor" fields if the flag is set)
+            //              beneficiario = '0'
+            // ===============================================================
+            $isCorporateAffiliate = (
+                (int)($payment['user_datos_type_id'] ?? 0) === 2
+                && !empty($payment['afiliado_corporativo_id'])
+                && !empty($payment['corp_id'])
+            );
 
-            if ($hasDiferentContractor) {
-                $contractorId = ($payment['tipo_cedula_contratante'] ?: 'V') . '-' . $payment['cedula_contratante'];
-                $contractorName = trim(($payment['nombre_contratante'] ?? '') . ' ' . ($payment['apellido_contratante'] ?? ''));
-                $contractorProfession = $payment['profesion_contratante'] ?? '';
-                $contractorOccupation = $payment['ocupacion_contratante'] ?? '';
-                $contractorAddress = $payment['direccion_residencia_contratante'] ?? '';
+            if ($isCorporateAffiliate) {
+                // ── Contractor = the corporation ──
+                $contractorId   = $payment['corp_rif']    ?: 'N/A';
+                $contractorName = $payment['corp_nombre'] ?: 'N/A';
+
+                // If the affiliate has a "different contractor" flag set,
+                // honor it for profession/occupation/address, but keep the
+                // corporate RIF + name for identification. (Rare case;
+                // corporate affiliates normally don't set this flag.)
+                if ((int)$payment['tiene_contratante_diferente'] === 1) {
+                    $contractorProfession = $payment['profesion_contratante'] ?? '';
+                    $contractorOccupation = $payment['ocupacion_contratante'] ?? '';
+                    $contractorAddress    = $payment['direccion_residencia_contratante'] ?? '';
+                } else {
+                    $contractorProfession = '';
+                    $contractorOccupation = '';
+                    $contractorAddress    = '';
+                }
+
+                // ── Beneficiario = the insured affiliate ──
+                // Format: "TIPO-CEDULA | NOMBRES APELLIDOS"
+                //   e.g.  "V-12345678 | JUAN PEREZ"
+                $beneficiario = sprintf(
+                    '%s-%s | %s %s',
+                    $payment['tipo_cedula'] ?: 'V',
+                    $payment['cedula']      ?? '',
+                    $payment['nombres']     ?? '',
+                    $payment['apellidos']   ?? ''
+                );
+                $beneficiario = trim($beneficiario);
             } else {
-                $contractorId = ($payment['tipo_cedula'] ?: 'V') . '-' . $payment['cedula'];
-                $contractorName = trim(($payment['nombres'] ?? '') . ' ' . ($payment['apellidos'] ?? ''));
-                $contractorProfession = $payment['profesion'] ?? '';
-                $contractorOccupation = $payment['ocupacion'] ?? '';
-                $contractorAddress = $payment['direccion'] ?? '';
+                // ── Individual affiliate (existing behavior — unchanged) ──
+                $hasDiferentContractor = ((int)$payment['tiene_contratante_diferente'] === 1);
+
+                if ($hasDiferentContractor) {
+                    $contractorId   = ($payment['tipo_cedula_contratante'] ?: 'V') . '-' . $payment['cedula_contratante'];
+                    $contractorName = trim(($payment['nombre_contratante'] ?? '') . ' ' . ($payment['apellido_contratante'] ?? ''));
+                    $contractorProfession = $payment['profesion_contratante'] ?? '';
+                    $contractorOccupation = $payment['ocupacion_contratante'] ?? '';
+                    $contractorAddress    = $payment['direccion_residencia_contratante'] ?? '';
+                } else {
+                    $contractorId   = ($payment['tipo_cedula'] ?: 'V') . '-' . $payment['cedula'];
+                    $contractorName = trim(($payment['nombres'] ?? '') . ' ' . ($payment['apellidos'] ?? ''));
+                    $contractorProfession = $payment['profesion'] ?? '';
+                    $contractorOccupation = $payment['ocupacion'] ?? '';
+                    $contractorAddress    = $payment['direccion'] ?? '';
+                }
+
+                $beneficiario = '0';
             }
 
-            $estadoCode = $this->mapEstadoToCode($payment['estado'] ?? '');
+            $estadoCode    = $this->mapEstadoToCode($payment['estado'] ?? '');
             $formaPagoCode = $this->mapFormaPagoToCode($payment['metodo_pago'] ?? '');
 
             $row = [
-                'cod_sucursal' => $clinicCode,
-                'clinica_nombre' => $clinicName,
-                'fecha_emision' => !empty($payment['contrato_created_at']) ? date('d-m-Y', strtotime($payment['contrato_created_at'])) : date('d-m-Y', strtotime($payment['created_at'])),
-                'numero_poliza' => $payment['nrocontrato'] ?? '',
-                'ramo' => '1',
-                'fecha_ini_vigencia' => !empty($payment['fecha_ini']) ? date('d-m-Y', strtotime($payment['fecha_ini'])) : '',
-                'fecha_fin_vigencia' => !empty($payment['fecha_ven']) ? date('d-m-Y', strtotime($payment['fecha_ven'])) : '',
-                'monto_cobertura' => number_format((float)($payment['plan_cobertura'] ?? 0), 2, '.', ''),
-                'monto_prima' => number_format((float)($payment['monto_usd'] ?? 0), 2, '.', ''),
-                'monto_pagado' => number_format((float)($payment['monto_pagado'] ?? 0), 2, '.', ''),
-                'moneda' => '3',
-                'forma_pago' => $formaPagoCode,
-                'primer_intermediario' => $intermediaryName,
-                'cod_autorizacion_1' => $intermediaryCode,
-                'segundo_intermediario' => $intermediaryName,
-                'cod_autorizacion_2' => $intermediaryCode,
+                'cod_sucursal'               => $clinicCode,
+                'clinica_nombre'             => $clinicName,
+                'fecha_emision'              => !empty($payment['contrato_created_at'])
+                    ? date('d-m-Y', strtotime($payment['contrato_created_at']))
+                    : date('d-m-Y', strtotime($payment['created_at'])),
+                'numero_poliza'              => $payment['nrocontrato'] ?? '',
+                'ramo'                       => '1',
+                'fecha_ini_vigencia'         => !empty($payment['fecha_ini']) ? date('d-m-Y', strtotime($payment['fecha_ini'])) : '',
+                'fecha_fin_vigencia'         => !empty($payment['fecha_ven']) ? date('d-m-Y', strtotime($payment['fecha_ven'])) : '',
+                'monto_cobertura'            => number_format((float)($payment['plan_cobertura'] ?? 0), 2, '.', ''),
+                'monto_prima'                => number_format((float)($payment['monto_usd'] ?? 0), 2, '.', ''),
+                'monto_pagado'               => number_format((float)($payment['monto_pagado'] ?? 0), 2, '.', ''),
+                'moneda'                     => '3',
+                'forma_pago'                 => $formaPagoCode,
+                'primer_intermediario'       => $intermediaryName,
+                'cod_autorizacion_1'         => $intermediaryCode,
+                'segundo_intermediario'      => $intermediaryName,
+                'cod_autorizacion_2'         => $intermediaryCode,
                 'identificacion_contratante' => $contractorId,
-                'nombre_contratante' => $contractorName,
-                'telefono_celular' => $payment['telefono'] ?? '',
-                'telefono_hab' => $payment['telefono_residencia'] ?? '',
-                'telefono_emergencia' => $emergencyPhone,
-                'tipo_cliente' => '2',
-                'profesion_contratante' => $contractorProfession,
-                'ocupacion_contratante' => $contractorOccupation,
-                'estado' => $estadoCode,
-                'direccion_contratante' => $contractorAddress,
-                'beneficiario' => '0',
-                'estado_pago' => $payment['estatus'] ?? 'Por Conciliar',
+                'nombre_contratante'         => $contractorName,
+                'telefono_celular'           => $payment['telefono'] ?? '',
+                'telefono_hab'               => $payment['telefono_residencia'] ?? '',
+                'telefono_emergencia'        => $emergencyPhone,
+                'tipo_cliente'               => '2',
+                'profesion_contratante'      => $contractorProfession,
+                'ocupacion_contratante'      => $contractorOccupation,
+                'estado'                     => $estadoCode,
+                'direccion_contratante'      => $contractorAddress,
+                'beneficiario'               => $beneficiario,
+                'estado_pago'                => $payment['estatus'] ?? 'Por Conciliar',
             ];
 
             // Initialize clinic array if not exists
             if (!isset($dataByClinic[$clinicId])) {
                 $dataByClinic[$clinicId] = [
-                    'clinica_id' => $clinicId,
+                    'clinica_id'     => $clinicId,
                     'clinica_nombre' => $clinicName,
                     'clinica_codigo' => $clinicCode,
-                    'transactions' => [],
-                    'summary' => [
+                    'transactions'   => [],
+                    'summary'        => [
                         'total_transactions' => 0,
-                        'total_amount' => 0,
-                        'total_usd_amount' => 0,
-                        'total_coverage' => 0,
-                    ]
+                        'total_amount'       => 0,
+                        'total_usd_amount'   => 0,
+                        'total_coverage'     => 0,
+                    ],
                 ];
             }
 
             // Add transaction to clinic
             $dataByClinic[$clinicId]['transactions'][] = $row;
             $dataByClinic[$clinicId]['summary']['total_transactions']++;
-            $dataByClinic[$clinicId]['summary']['total_amount'] += (float)$row['monto_prima'];
+            $dataByClinic[$clinicId]['summary']['total_amount']     += (float)$row['monto_prima'];
             $dataByClinic[$clinicId]['summary']['total_usd_amount'] += (float)($payment['monto_pagado'] ?? 0);
-            $dataByClinic[$clinicId]['summary']['total_coverage'] += (float)$row['monto_cobertura'];
+            $dataByClinic[$clinicId]['summary']['total_coverage']   += (float)$row['monto_cobertura'];
         }
 
         // Convert to indexed array and sort by clinic name

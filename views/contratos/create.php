@@ -22,7 +22,14 @@ $this->params['breadcrumbs'][] = $this->title;
             <?php if ($isRenewal && isset($sourceContract)): ?>
                 <div class="alert alert-info" role="alert">
                     <i class="fas fa-info-circle mr-2" aria-hidden="true"></i>
-                    Se renovará el contrato #<?= Html::encode($sourceContract->id) ?> con sus condiciones actuales. La nueva cobertura comenzará el día siguiente a su vencimiento.
+                    Se renovará el contrato #<?= Html::encode($sourceContract->id) ?> con sus condiciones actuales.
+                    <?php if ($sourceContract->isExpired()): ?>
+                        La nueva cobertura comenzará <strong>hoy (<?= Yii::$app->formatter->asDate(date('Y-m-d'), 'php:d/m/Y') ?>)</strong>.
+                    <?php else: ?>
+                        La nueva cobertura comenzará el
+                        <strong><?= Yii::$app->formatter->asDate($sourceContract->getRenewalStartDate(), 'php:d/m/Y') ?></strong>
+                        (día siguiente al vencimiento del contrato actual).
+                    <?php endif; ?>
                 </div>
             <?php endif; ?>
             <div class="row">

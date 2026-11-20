@@ -18,6 +18,8 @@ use yii\helpers\ArrayHelper;
 /** @var array $activeCounts     Map: corporate_id => count of affiliates whose best status is Activo */
 /** @var array $registeredCounts Map: corporate_id => count of affiliates whose best status is Registrado */
 /** @var array $suspendedCounts  Map: corporate_id => count of affiliates whose best status is Suspendido */
+/** @var array $expiredCounts    Map: corporate_id => count of affiliates whose best status is Vencido */
+/** @var array $cancelledCounts  Map: corporate_id => count of affiliates whose best status is Cancelado */
 /** @var array $annulledCounts   Map: corporate_id => count of affiliates whose only contracts are annulled */
 /** @var array $stats            Role-scoped KPI stats array (built in the controller) */
 /** @var bool  $isClinicUser     Whether the current user is bound to a clinic */
@@ -29,6 +31,8 @@ $this->title = 'GESTIÓN DE AFILIADOS CORPORATIVOS';
 $activeCounts     = $activeCounts     ?? [];
 $registeredCounts = $registeredCounts ?? [];
 $suspendedCounts  = $suspendedCounts  ?? [];
+$expiredCounts    = $expiredCounts    ?? [];
+$cancelledCounts  = $cancelledCounts  ?? [];
 $annulledCounts   = $annulledCounts   ?? [];
 $stats            = $stats            ?? [];
 $isClinicUser     = $isClinicUser     ?? false;
@@ -272,6 +276,8 @@ $myClinicaName = $isClinicUser
                                     $activeCounts,
                                     $registeredCounts,
                                     $suspendedCounts,
+                                    $expiredCounts,
+                                    $cancelledCounts,
                                     $annulledCounts
                                 ) {
                                     $corpId = (int) $model->id;
@@ -279,6 +285,8 @@ $myClinicaName = $isClinicUser
                                     $active     = (int) ($activeCounts[$corpId]     ?? 0);
                                     $registered = (int) ($registeredCounts[$corpId] ?? 0);
                                     $suspended  = (int) ($suspendedCounts[$corpId]  ?? 0);
+                                    $expired    = (int) ($expiredCounts[$corpId]    ?? 0);
+                                    $cancelled  = (int) ($cancelledCounts[$corpId]  ?? 0);
                                     $annulled   = (int) ($annulledCounts[$corpId]   ?? 0);
 
                                     $url = Url::to(['view', 'id' => $corpId]);
@@ -334,6 +342,38 @@ $myClinicaName = $isClinicUser
                                         );
                                     }
 
+                                    if ($expired > 0) {
+                                        $tiles[] = Html::a(
+                                            '<div class="count-tile count-tile--affiliates-expired">'
+                                                . '<div class="count-tile__number">' . $expired . '</div>'
+                                                . '<div class="count-tile__label">'
+                                                . 'Vencido' . ($expired === 1 ? '' : 's')
+                                                . '</div>'
+                                                . '</div>',
+                                            $url,
+                                            [
+                                                'class' => 'count-tile-link',
+                                                'title' => 'Afiliados con contrato vencido',
+                                            ]
+                                        );
+                                    }
+
+                                    if ($cancelled > 0) {
+                                        $tiles[] = Html::a(
+                                            '<div class="count-tile count-tile--affiliates-cancelled">'
+                                                . '<div class="count-tile__number">' . $cancelled . '</div>'
+                                                . '<div class="count-tile__label">'
+                                                . 'Cancelado' . ($cancelled === 1 ? '' : 's')
+                                                . '</div>'
+                                                . '</div>',
+                                            $url,
+                                            [
+                                                'class' => 'count-tile-link',
+                                                'title' => 'Afiliados con contrato cancelado',
+                                            ]
+                                        );
+                                    }
+
                                     if ($annulled > 0) {
                                         $tiles[] = Html::a(
                                             '<div class="count-tile count-tile--affiliates-annulled">'
@@ -350,7 +390,7 @@ $myClinicaName = $isClinicUser
                                         );
                                     }
 
-                                    // Edge case: all four are zero.
+                                    // Edge case: all buckets are zero.
                                     if (empty($tiles)) {
                                         return '<div class="affiliate-empty">'
                                             . '<i class="fas fa-user-slash" style="opacity: 0.35;"></i>'
@@ -1146,6 +1186,54 @@ $myClinicaName = $isClinicUser
     .count-tile-link:hover .count-tile--affiliates-suspended {
         box-shadow: 0 8px 20px rgba(75, 85, 99, 0.30);
         border-color: #6b7280;
+    }
+
+    /* ── Expired (vencido) ────────────────────────────────────── */
+    .count-tile--affiliates-expired {
+        background: linear-gradient(135deg, #fff7ed 0%, #fed7aa 100%);
+        border: 2px solid #fdba74;
+        box-shadow: 0 2px 6px rgba(234, 88, 12, 0.15);
+    }
+
+    .count-tile--affiliates-expired::before {
+        background: linear-gradient(90deg, #f97316 0%, #c2410c 100%);
+    }
+
+    .count-tile--affiliates-expired .count-tile__number {
+        color: #c2410c;
+    }
+
+    .count-tile--affiliates-expired .count-tile__label {
+        color: #9a3412;
+    }
+
+    .count-tile-link:hover .count-tile--affiliates-expired {
+        box-shadow: 0 8px 20px rgba(234, 88, 12, 0.35);
+        border-color: #fb923c;
+    }
+
+    /* ── Cancelled ────────────────────────────────────────────── */
+    .count-tile--affiliates-cancelled {
+        background: linear-gradient(135deg, #f5f3ff 0%, #ddd6fe 100%);
+        border: 2px solid #c4b5fd;
+        box-shadow: 0 2px 6px rgba(109, 40, 217, 0.15);
+    }
+
+    .count-tile--affiliates-cancelled::before {
+        background: linear-gradient(90deg, #8b5cf6 0%, #6d28d9 100%);
+    }
+
+    .count-tile--affiliates-cancelled .count-tile__number {
+        color: #6d28d9;
+    }
+
+    .count-tile--affiliates-cancelled .count-tile__label {
+        color: #5b21b6;
+    }
+
+    .count-tile-link:hover .count-tile--affiliates-cancelled {
+        box-shadow: 0 8px 20px rgba(109, 40, 217, 0.35);
+        border-color: #a78bfa;
     }
 
     .count-tile--affiliates-annulled {

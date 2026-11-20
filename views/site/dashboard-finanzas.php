@@ -75,6 +75,7 @@ function formatMoney($amount)
 
 <div class="finanzas-dashboard">
     <div class="container-fluid">
+        <?= $this->render('_welcome-video') ?>
 
         <!-- Page Header -->
         <div class="d-sm-flex align-items-center justify-content-between mb-4">

@@ -47,8 +47,7 @@ class PagosController extends Controller
     /**
      * Obtiene la tasa de cambio actual para el formulario de pagos.
      * Primero intenta usar la tasa registrada para hoy en tasa_cambio.
-     * Si no existe, consulta el flujo de fallback del SiteController
-     * (que intenta obtenerla desde BCV y la guarda en la tabla).
+     * Si no existe, consulta el flujo de fallback del SiteController.
      */
     private function getTasaCambio()
     {
@@ -73,7 +72,7 @@ class PagosController extends Controller
             Yii::warning('No se pudo obtener la tasa de cambio desde site/tasacambio: ' . $e->getMessage(), 'pagos');
         }
 
-        // Si no se pudo obtener una tasa válida, usar la más reciente disponible
+        // Fallback: most recent registered rate
         $ultimaTasa = TasaCambio::find()
             ->orderBy(['fecha' => SORT_DESC, 'hora' => SORT_DESC, 'id' => SORT_DESC])
             ->one();
@@ -83,13 +82,31 @@ class PagosController extends Controller
 
     public function actionClinica($id)
     {
-        $searchModel = new PagosSearch();
-        $dataProvider = $searchModel->searchClinica($this->request->queryParams, null, $id);
+        // Force 20 per page — ignore stale ?per-page=N in the URL
+        $queryParams = $this->request->getQueryParams();
+        unset($queryParams['per-page']);
+        $this->request->setQueryParams($queryParams);
+
+        $searchModel  = new PagosSearch();
+        $dataProvider = $searchModel->searchClinica($queryParams, null, $id);
+
+        if ($dataProvider->pagination !== false) {
+            $dataProvider->pagination->pageSize      = 20;
+            $dataProvider->pagination->pageSizeLimit = [1, 100];
+
+            $pagerParams = $dataProvider->pagination->params;
+            if (is_array($pagerParams)) {
+                unset($pagerParams['per-page']);
+                $dataProvider->pagination->params = $pagerParams;
+            }
+        }
+
         $clinica = RmClinica::findOne($id);
+
         return $this->render('clinica', [
-            'searchModel' => $searchModel,
+            'searchModel'  => $searchModel,
             'dataProvider' => $dataProvider,
-            'clinica' => $clinica,
+            'clinica'      => $clinica,
         ]);
     }
 
@@ -100,11 +117,27 @@ class PagosController extends Controller
      */
     public function actionIndex()
     {
-        $searchModel = new PagosSearch();
-        $dataProvider = $searchModel->search($this->request->queryParams);
+        // Force 20 per page — ignore stale ?per-page=N in the URL
+        $queryParams = $this->request->getQueryParams();
+        unset($queryParams['per-page']);
+        $this->request->setQueryParams($queryParams);
+
+        $searchModel  = new PagosSearch();
+        $dataProvider = $searchModel->search($queryParams);
+
+        if ($dataProvider->pagination !== false) {
+            $dataProvider->pagination->pageSize      = 20;
+            $dataProvider->pagination->pageSizeLimit = [1, 100];
+
+            $pagerParams = $dataProvider->pagination->params;
+            if (is_array($pagerParams)) {
+                unset($pagerParams['per-page']);
+                $dataProvider->pagination->params = $pagerParams;
+            }
+        }
 
         return $this->render('index', [
-            'searchModel' => $searchModel,
+            'searchModel'  => $searchModel,
             'dataProvider' => $dataProvider,
         ]);
     }
@@ -114,15 +147,11 @@ class PagosController extends Controller
         // Ejecuta el action de otro controlador sin redirección
         $resultado = Yii::$app->runAction('site/tasacambio');
 
-        // Puedes usar el resultado
         return $resultado;
     }
 
     /**
      * Displays a single Pagos model.
-     * @param int $id ID
-     * @return string
-     * @throws NotFoundHttpException if the model cannot be found
      */
     public function actionView($id)
     {
@@ -136,18 +165,16 @@ class PagosController extends Controller
         $model = new Pagos();
         $model->user_id = $user_id;
 
-        // ===== SET DEFAULT TASA WITH 2 DECIMALS =====
+        // ===== SET DEFAULT TASA =====
         $tasaCambio = $this->getTasaCambio();
         $model->tasa = number_format($tasaCambio, 4, '.', '');
 
-        // Get contract info
         $selectedContrato = null;
         $cuotas = [];
 
         if ($contrato_id) {
             $selectedContrato = Contratos::findOne($contrato_id);
             if ($selectedContrato) {
-                // Get pending installments for this contract
                 $cuotas = Cuotas::find()
                     ->where(['contrato_id' => $contrato_id])
                     ->andWhere(['in', 'estatus', ['pendiente', 'en_gracias', 'vencida']])
@@ -160,17 +187,15 @@ class PagosController extends Controller
             $transaction = Yii::$app->db->beginTransaction();
 
             try {
-                // Set additional fields
                 $model->fecha_pago = $model->fecha_pago ?: date('Y-m-d');
                 $model->estatus = 'Por Conciliar';
 
-                // Ensure tasa has 2 decimals
                 if ($model->tasa) {
                     $model->tasa = number_format((float)$model->tasa, 2, '.', '');
                 }
 
                 // ============================================
-                // FIX: PROPER FILE UPLOAD HANDLING
+                // FILE UPLOAD HANDLING
                 // ============================================
                 $uploadedFile = UploadedFile::getInstance($model, 'imagen_prueba_file');
 
@@ -180,7 +205,6 @@ class PagosController extends Controller
                     $tempFilePath = Yii::getAlias('@runtime') . '/' . $fileName;
 
                     if ($uploadedFile->saveAs($tempFilePath)) {
-                        // Upload to Supabase
                         $publicUrl = UserHelper::uploadFileToSupabaseApi(
                             $tempFilePath,
                             $uploadedFile->type,
@@ -188,13 +212,11 @@ class PagosController extends Controller
                             $folder
                         );
 
-                        // Clean up temp file
                         if (file_exists($tempFilePath)) {
                             unlink($tempFilePath);
                         }
 
                         if ($publicUrl) {
-                            // ✅ SET the database field with the URL
                             $model->imagen_prueba = $publicUrl;
                             Yii::info("File uploaded successfully: {$publicUrl}", 'pagos');
                         } else {
@@ -216,7 +238,6 @@ class PagosController extends Controller
                         ]);
                     }
                 } else {
-                    // If payment method requires an image but none was uploaded
                     if ($model->metodo_pago !== 'Efectivo - Dólar ($)') {
                         Yii::$app->session->setFlash('error', 'Debe adjuntar un comprobante de pago para este método de pago.');
                         return $this->render('create', [
@@ -231,8 +252,6 @@ class PagosController extends Controller
                 if ($model->save()) {
                     // ==== UPDATE INSTALLMENTS ====
                     $selectedCuotas = Yii::$app->request->post('selected_cuotas', []);
-
-                    // Get the exchange rate from the payment
                     $tasaCambio = $model->tasa ?? 0;
 
                     if (!empty($selectedCuotas)) {
@@ -251,7 +270,7 @@ class PagosController extends Controller
                     // ==== GENERATE RECEIPTS ====
                     $generatedReceipts = ReceiptGenerator::generateForPayment($model);
 
-                    // ==== SEND ONE COMBINED EMAIL WITH ALL RECEIPTS ====
+                    // ==== SEND ONE COMBINED EMAIL ====
                     $emailSent = false;
                     $user = null;
 
@@ -275,7 +294,6 @@ class PagosController extends Controller
                     if ($emailSent && $user) {
                         $successMessage .= ' Se ha enviado un correo electrónico con los recibos a <strong>' . Html::encode($user->email) . '</strong>.';
 
-                        // Add SPAM warning
                         $spamWarning = '<br><br>
                         <div class="alert alert-warning" style="border-left: 6px solid #f57c00; background: #fff8e1;">
                             <i class="fas fa-exclamation-triangle" style="color: #f57c00;"></i>
@@ -312,10 +330,6 @@ class PagosController extends Controller
 
     /**
      * Send ONE combined email with ALL receipts attached as PDFs
-     * @param array $receipts
-     * @param UserDatos $user
-     * @param Pagos $payment
-     * @return bool
      */
     private function sendCombinedReceiptEmail($receipts, $user, $payment)
     {
@@ -327,7 +341,6 @@ class PagosController extends Controller
             $receiptCount = count($receipts);
             $subject = "Recibos de Pago SISPSA - {$receiptCount} recibo(s) generado(s)";
 
-            // Build email body
             $fullName = trim($user->nombres . ' ' . $user->apellidos);
             $date = date('d/m/Y', strtotime($payment->fecha_pago));
             $amountUSDFormatted = number_format((float)$payment->monto_pagado, 2);
@@ -380,7 +393,6 @@ class PagosController extends Controller
         </body>
         </html>";
 
-            // Plain text version
             $plainTextBody = "Confirmación de Pago SISPSA\n\n";
             $plainTextBody .= "Estimado(a) {$fullName},\n\n";
             $plainTextBody .= "Su pago ha sido registrado exitosamente. Se han generado {$receiptCount} recibo(s).\n\n";
@@ -395,7 +407,6 @@ class PagosController extends Controller
             $plainTextBody .= "\nLos recibos están adjuntos en formato PDF.\n\n";
             $plainTextBody .= "SISPSA - Sistema Integral de Salud Programado";
 
-            // Create email
             $mail = Yii::$app->mailer->compose()
                 ->setFrom(['sispsa.notificaciones@gmail.com' => 'SISPSA Notificaciones'])
                 ->setTo($user->email)
@@ -405,11 +416,9 @@ class PagosController extends Controller
 
             // Attach ALL receipts as PDFs using INDIVIDUAL amounts
             foreach ($receipts as $receipt) {
-                // Get contract and plan info
                 $contract = $receipt->contract;
                 $planName = $contract && $contract->plan ? $contract->plan->nombre : 'N/A';
 
-                // Get logo
                 $logoBase64 = '';
                 $logoPath = Yii::getAlias('@webroot') . '/img/sispsalogo.jpg';
                 if (file_exists($logoPath)) {
@@ -417,16 +426,12 @@ class PagosController extends Controller
                     $logoBase64 = 'data:image/jpeg;base64,' . base64_encode($logoData);
                 }
 
-                // ===== FIX: Use INDIVIDUAL amounts from the receipt =====
                 $receiptNumber = $receipt->receipt_number;
 
-                // Get individual USD amount from the installment
                 $installment = Cuotas::findOne($receipt->installment_id);
                 $amountUSD = $installment ? ($installment->monto_usd ?: $installment->monto) : $payment->monto_pagado;
-                $amountUSDFormattedSingle = number_format((float)$amountUSD, 2);  // ✅ INDIVIDUAL USD
-
-                // Use the receipt's stored amount (individual Bs amount)
-                $amountBsFormattedSingle = number_format((float)$receipt->amount, 2);  // ✅ INDIVIDUAL Bs
+                $amountUSDFormattedSingle = number_format((float)$amountUSD, 2);
+                $amountBsFormattedSingle = number_format((float)$receipt->amount, 2);
 
                 $coverageFrom = $receipt->coverage_start_date ? date('d/m/Y', strtotime($receipt->coverage_start_date)) : 'N/A';
                 $coverageTo = $receipt->coverage_end_date ? date('d/m/Y', strtotime($receipt->coverage_end_date)) : 'N/A';
@@ -435,15 +440,14 @@ class PagosController extends Controller
                 $fullNameSingle = trim($user->nombres . ' ' . $user->apellidos);
                 $clinicaName = $contract && $contract->clinica ? $contract->clinica->nombre : 'N/A';
 
-                // Generate HTML for PDF using INDIVIDUAL amounts
                 $pdfHtml = NotificationHelper::generateSimplePDFHtml(
                     $logoBase64,
                     $fullNameSingle,
                     $receiptNumber,
                     $contractNumber,
                     $installmentNumber,
-                    $amountUSDFormattedSingle,   // ✅ INDIVIDUAL USD
-                    $amountBsFormattedSingle,    // ✅ INDIVIDUAL Bs
+                    $amountUSDFormattedSingle,
+                    $amountBsFormattedSingle,
                     $date,
                     $coverageFrom,
                     $coverageTo,
@@ -454,7 +458,6 @@ class PagosController extends Controller
                     $payment
                 );
 
-                // Generate PDF
                 $pdfContent = NotificationHelper::generatePDFFromHtml($pdfHtml);
 
                 if ($pdfContent) {
@@ -473,11 +476,7 @@ class PagosController extends Controller
     }
 
     /**
-     * Send INDIVIDUAL emails for each receipt (use this if you want separate emails)
-     * @param array $receipts
-     * @param UserDatos $user
-     * @param Pagos $payment
-     * @return bool
+     * Send INDIVIDUAL emails for each receipt (kept for reference / alternate flow)
      */
     private function sendIndividualReceiptEmails($receipts, $user, $payment)
     {
@@ -488,10 +487,8 @@ class PagosController extends Controller
         $allSent = true;
 
         try {
-            // Send a summary email first
             $summarySent = $this->sendPaymentConfirmationEmail($receipts, $user, $payment);
 
-            // Then send each receipt individually
             foreach ($receipts as $receipt) {
                 $result = NotificationHelper::sendReceiptNotification($receipt, $user, $payment);
                 if (!$result) {
@@ -509,10 +506,6 @@ class PagosController extends Controller
 
     /**
      * Send payment confirmation email (summary)
-     * @param array $receipts
-     * @param UserDatos $user
-     * @param Pagos $payment
-     * @return bool
      */
     private function sendPaymentConfirmationEmail($receipts, $user, $payment)
     {
@@ -557,21 +550,15 @@ class PagosController extends Controller
 
     /**
      * Updates an existing Pagos model.
-     * If update is successful, the browser will be redirected to the 'view' page.
-     * @param int $id ID
-     * @return string|\yii\web\Response
-     * @throws NotFoundHttpException if the model cannot be found
      */
     public function actionUpdate($id)
     {
-        // CORRECCIÓN: Usar método privado
         $tasa_completa = $this->getTasaCambio();
 
         $model = $this->findModel($id);
-        $model->scenario = 'update'; // SET THE UPDATE SCENARIO
+        $model->scenario = 'update';
         $model->tasa = number_format($tasa_completa, 2, '.', '');
 
-        // Calculate monto_usd based on the new formula for existing records
         if (!empty($model->monto_pagado) && !empty($model->tasa)) {
             $model->monto_usd = round($model->monto_pagado * $model->tasa, 4);
         }
@@ -580,8 +567,6 @@ class PagosController extends Controller
         $tempFilePath = null;
 
         if ($this->request->isPost && $model->load($this->request->post())) {
-            // For ALL payment methods, calculate monto_usd using the same formula
-            // monto_usd = monto_pagado × tasa
             if (!empty($model->monto_pagado) && !empty($model->tasa) && $model->tasa > 0) {
                 $model->monto_usd = round($model->monto_pagado * $model->tasa, 4);
                 Yii::info("Update: Calculated monto_usd={$model->monto_usd} for {$model->metodo_pago} with tasa={$model->tasa}");
@@ -637,13 +622,6 @@ class PagosController extends Controller
         ]);
     }
 
-    /**
-     * Deletes an existing Pagos model.
-     * If deletion is successful, the browser will be redirected to the 'index' page.
-     * @param int $id ID
-     * @return \yii\web\Response
-     * @throws NotFoundHttpException if the model cannot be found
-     */
     public function actionDelete($id)
     {
         $model = $this->findModel($id);
@@ -662,13 +640,6 @@ class PagosController extends Controller
         return $this->redirect(['/contratos/index', 'user_id' => $model->user_id]);
     }
 
-    /**
-     * Finds the Pagos model based on its primary key value.
-     * If the model is not found, a 404 HTTP exception will be thrown.
-     * @param int $id ID
-     * @return Pagos the loaded model
-     * @throws NotFoundHttpException if the model cannot be found
-     */
     protected function findModel($id)
     {
         if (($model = Pagos::findOne(['id' => $id])) !== null) {
@@ -678,11 +649,17 @@ class PagosController extends Controller
         throw new NotFoundHttpException('The requested page does not exist.');
     }
 
+    /**
+     * Toggle conciliation state.
+     * - Single payments: flips the row.
+     * - Corporate MASTER payments: cascades to all affiliate children
+     *   then runs contract/user reconciliation for every newly-flipped payment.
+     */
     public function actionUpdatestatus()
     {
         \Yii::$app->response->format = \yii\web\Response::FORMAT_JSON;
 
-        $id = \Yii::$app->request->post('id');
+        $id     = (int) \Yii::$app->request->post('id');
         $status = \Yii::$app->request->post('status');
 
         Yii::info("========== PAYMENT RECONCILIATION ==========", 'pagos');
@@ -694,90 +671,169 @@ class PagosController extends Controller
             return ['success' => false, 'error' => 'Registro no encontrado'];
         }
 
-        // Only proceed if we're changing to Conciliado
+        // Detect master vs child vs standalone
+        $isCorporateMaster =
+            $model->tipo_pago === 'corporativo'
+            && !empty($model->corporativo_id)
+            && empty($model->user_id);
+
+        $isAffiliateChild = !empty($model->pago_corporativo_id);
+
         $isBeingConciliated = ($status == '1' && $model->estatus != 'Conciliado');
 
-        $oldStatus = $model->estatus;
         $model->estatus = ($status == '1') ? 'Conciliado' : 'Por Conciliar';
         $model->updated_at = date('Y-m-d');
         $model->fecha_conciliacion = ($status == '1') ? date('Y-m-d') : null;
         $model->conciliador_id = ($status == '1') ? Yii::$app->user->id : null;
 
-        if ($model->save(false)) {
-            Yii::info("Payment {$id} saved with status: {$model->estatus}", 'pagos');
-
-            // ONLY update contracts if this payment was JUST reconciled
-            if ($isBeingConciliated) {
-                Yii::info("Payment was JUST reconciled - updating affected contracts", 'pagos');
-
-                // Get all contracts affected by this payment
-                $contratoIds = Cuotas::find()
-                    ->select('contrato_id')
-                    ->distinct()
-                    ->where(['id_pago' => $model->id])
-                    ->column();
-
-                Yii::info("Payment {$id} affects contracts: " . implode(', ', $contratoIds), 'pagos');
-
-                foreach ($contratoIds as $contratoId) {
-                    Yii::info("========== PROCESSING CONTRACT #{$contratoId} ==========", 'pagos');
-
-                    // Verificar cuotas del contrato antes de updateStatus
-                    $cuotasAntes = Cuotas::find()
-                        ->where(['contrato_id' => $contratoId])
-                        ->select(['numero_cuota', 'estatus', 'fecha_vencimiento'])
-                        ->orderBy('numero_cuota')
-                        ->asArray()
-                        ->all();
-                    Yii::info("Cuotas ANTES de updateStatus: " . print_r($cuotasAntes, true), 'pagos');
-
-                    $contrato = Contratos::findOne($contratoId);
-                    if ($contrato) {
-                        $oldContractStatus = $contrato->estatus;
-                        Yii::info("Contract #{$contratoId} BEFORE updateStatus: {$oldContractStatus}", 'pagos');
-
-                        $result = $contrato->updateStatus();
-
-                        // Recargar el contrato para obtener el estado actualizado
-                        $contrato->refresh();
-                        Yii::info("Contract #{$contratoId} AFTER updateStatus: {$contrato->estatus}", 'pagos');
-                        Yii::info("Contract #{$contratoId} update result: " . ($result ? 'true' : 'false'), 'pagos');
-
-                        // Verificar cuotas después de updateStatus
-                        $cuotasDespues = Cuotas::find()
-                            ->where(['contrato_id' => $contratoId])
-                            ->select(['numero_cuota', 'estatus', 'fecha_vencimiento'])
-                            ->orderBy('numero_cuota')
-                            ->asArray()
-                            ->all();
-                        Yii::info("Cuotas DESPUÉS de updateStatus: " . print_r($cuotasDespues, true), 'pagos');
-                    } else {
-                        Yii::error("Contract #{$contratoId} not found!", 'pagos');
-                    }
-                }
-            } else {
-                Yii::info("Payment status changed but not to Conciliado - no contract updates needed", 'pagos');
-            }
-
-            // Update user solvent status
-            $user = UserDatos::findOne(['id' => $model->user_id]);
-            if ($user) {
-                $hasPendingPayments = Pagos::find()
-                    ->where(['user_id' => $model->user_id, 'estatus' => 'Por Conciliar'])
-                    ->exists();
-
-                $oldSolventStatus = $user->estatus_solvente;
-                $user->estatus_solvente = $hasPendingPayments ? 'No' : 'Si';
-                $user->save(false);
-
-                Yii::info("User #{$model->user_id} solvent status changed from {$oldSolventStatus} to {$user->estatus_solvente}", 'pagos');
-            }
-
-            return ['success' => true, 'new_status' => $model->estatus];
+        if (!$model->save(false)) {
+            Yii::error("Failed to save payment {$id}", 'pagos');
+            return ['success' => false, 'error' => 'Error al guardar'];
         }
 
-        Yii::error("Failed to save payment {$id}", 'pagos');
-        return ['success' => false, 'error' => 'Error al guardar'];
+        Yii::info("Payment {$id} saved with status: {$model->estatus}", 'pagos');
+
+        // ---------------- CASCADE ----------------
+        $cascadedAffiliates = 0;
+
+        if ($isCorporateMaster && $isBeingConciliated) {
+            Yii::info("Payment {$id} is a corporate MASTER just conciliated — cascading to affiliates", 'pagos');
+
+            $childPayments = Pagos::find()
+                ->where(['pago_corporativo_id' => $model->id])
+                ->all();
+
+            $today = date('Y-m-d');
+
+            foreach ($childPayments as $child) {
+                if ($child->estatus == 'Conciliado') {
+                    continue;
+                }
+
+                $child->estatus             = 'Conciliado';
+                $child->updated_at          = $today;
+                $child->fecha_conciliacion  = $today;
+                $child->conciliador_id      = Yii::$app->user->id;
+
+                if ($child->save(false)) {
+                    $cascadedAffiliates++;
+                    Yii::info("  ↳ Affiliate #{$child->id} cascaded to Conciliado", 'pagos');
+                } else {
+                    Yii::error("  ↳ Failed to cascade affiliate #{$child->id}", 'pagos');
+                }
+            }
+
+            Yii::info("Cascade complete: {$cascadedAffiliates} affiliate(s) updated", 'pagos');
+        }
+
+        // ---------------- CONTRACT + USER RECONCILIATION ----------------
+        $newlyConciliatedPayments = [];
+
+        if ($isBeingConciliated && !$isCorporateMaster) {
+            $newlyConciliatedPayments[] = $model;
+        }
+
+        if ($isCorporateMaster && $cascadedAffiliates > 0) {
+            $newlyConciliatedPayments = Pagos::find()
+                ->where(['pago_corporativo_id' => $model->id])
+                ->andWhere(['estatus' => 'Conciliado'])
+                ->all();
+        }
+
+        if (!empty($newlyConciliatedPayments)) {
+            $this->reconcileContractsAndUsers($newlyConciliatedPayments);
+        } else {
+            Yii::info("No new conciliation detected — contract/user updates skipped", 'pagos');
+        }
+
+        return [
+            'success'              => true,
+            'new_status'           => $model->estatus,
+            'is_corporate_master'  => $isCorporateMaster,
+            'cascaded_affiliates'  => $cascadedAffiliates,
+        ];
+    }
+
+    /**
+     * Applies the standard side-effects of reconciling one or more payments.
+     */
+    private function reconcileContractsAndUsers(array $payments)
+    {
+        if (empty($payments)) {
+            return;
+        }
+
+        $paymentIds = [];
+        $userIds    = [];
+
+        foreach ($payments as $payment) {
+            if ($payment->estatus !== 'Conciliado') {
+                continue;
+            }
+            $paymentIds[] = (int) $payment->id;
+            if (!empty($payment->user_id)) {
+                $userIds[] = (int) $payment->user_id;
+            }
+        }
+
+        $paymentIds = array_values(array_unique($paymentIds));
+        $userIds    = array_values(array_unique($userIds));
+
+        if (empty($paymentIds)) {
+            return;
+        }
+
+        // ----- 1. Contracts -----
+        $contratoIds = Cuotas::find()
+            ->select('contrato_id')
+            ->distinct()
+            ->where(['in', 'id_pago', $paymentIds])
+            ->column();
+
+        Yii::info(
+            'Reconciling contracts for payments [' . implode(',', $paymentIds) . ']: ' .
+                'contracts = [' . implode(',', $contratoIds) . ']',
+            'pagos'
+        );
+
+        foreach ($contratoIds as $contratoId) {
+            $contrato = Contratos::findOne($contratoId);
+            if (!$contrato) {
+                Yii::error("Contract #{$contratoId} not found!", 'pagos');
+                continue;
+            }
+
+            $before = $contrato->estatus;
+            $contrato->updateStatus();
+            $contrato->refresh();
+
+            Yii::info(
+                "Contract #{$contratoId}: {$before} → {$contrato->estatus}",
+                'pagos'
+            );
+        }
+
+        // ----- 2. Users solvente -----
+        foreach ($userIds as $userId) {
+            $user = UserDatos::findOne(['id' => $userId]);
+            if (!$user) {
+                Yii::error("UserDatos #{$userId} not found!", 'pagos');
+                continue;
+            }
+
+            $hasPendingPayments = Pagos::find()
+                ->where(['user_id' => $userId, 'estatus' => 'Por Conciliar'])
+                ->exists();
+
+            $oldSolvent = $user->estatus_solvente;
+            $user->estatus_solvente = $hasPendingPayments ? 'No' : 'Si';
+            $user->save(false);
+
+            Yii::info(
+                "User #{$userId}: solvente {$oldSolvent} → {$user->estatus_solvente}",
+                'pagos'
+            );
+        }
     }
 
     public function actionUpdatesolvente()
@@ -869,16 +925,12 @@ class PagosController extends Controller
         return $this->redirect(['index']);
     }
 
-    /**
-     * Debug method to check user contracts and cuotas in detail
-     */
     public function actionDebugUser101()
     {
         \Yii::$app->response->format = \yii\web\Response::FORMAT_JSON;
 
         $user_id = 101;
 
-        // Find user contracts
         $contratos = Contratos::find()
             ->where(['user_id' => $user_id])
             ->all();
@@ -888,13 +940,11 @@ class PagosController extends Controller
             $contratoIds[] = $contrato->id;
         }
 
-        // Find pending cuotas for these contracts
         $cuotas = Cuotas::find()
             ->where(['IN', 'contrato_id', $contratoIds])
             ->andWhere(['estatus' => 'pendiente'])
             ->all();
 
-        // Also check all cuotas for these contracts regardless of status
         $allCuotas = Cuotas::find()
             ->where(['IN', 'contrato_id', $contratoIds])
             ->all();
@@ -939,12 +989,10 @@ class PagosController extends Controller
         ];
     }
 
-    // Add this to PagosController for testing
     public function actionTestUser101()
     {
         $user_id = 101;
 
-        // Test the cuotas query directly
         $cuotas = Cuotas::getPendingCuotasForUser($user_id);
 
         echo "<h1>Testing User 101 Cuotas</h1>";
@@ -955,11 +1003,10 @@ class PagosController extends Controller
             echo "<p>Cuota ID: " . $cuota->id . ", Contract: " . $cuota->contrato_id . ", Monto USD: " . $cuota->monto_usd . ", Monto: " . $cuota->monto . "</p>";
         }
 
-        // Test the view rendering
         $model = new Pagos();
         $model->user_id = $user_id;
         $modelCuotas = new Cuotas();
-        $total = 58.00; // Expected total
+        $total = 58.00;
 
         return $this->render('create', [
             'model' => $model,
@@ -970,14 +1017,10 @@ class PagosController extends Controller
         ]);
     }
 
-    /**
-     * Debug method to check user contracts and cuotas
-     */
     public function actionDebugUserCuotas($user_id)
     {
         \Yii::$app->response->format = \yii\web\Response::FORMAT_JSON;
 
-        // Find user contracts
         $contratos = Contratos::find()
             ->where(['user_id' => $user_id])
             ->all();
@@ -987,7 +1030,6 @@ class PagosController extends Controller
             $contratoIds[] = $contrato->id;
         }
 
-        // Find pending cuotas
         $cuotas = Cuotas::find()
             ->where(['IN', 'contrato_id', $contratoIds])
             ->andWhere(['estatus' => 'pendiente'])
@@ -1012,8 +1054,90 @@ class PagosController extends Controller
     }
 
     /**
-     * Valida que el pago coincida con las cuotas seleccionadas
+     * JSON endpoint for the corporate affiliates off-canvas drawer.
      */
+    public function actionGetCorporateAffiliatesJson($payment_id = null)
+    {
+        Yii::$app->response->format = \yii\web\Response::FORMAT_JSON;
+
+        if (Yii::$app->user->isGuest) {
+            return ['success' => false, 'error' => 'Sesión expirada. Recargue la página.'];
+        }
+
+        $paymentId = (int) $payment_id;
+
+        if ($paymentId <= 0) {
+            return ['success' => false, 'error' => 'Parámetro payment_id inválido.'];
+        }
+
+        $master = Pagos::findOne([
+            'id'        => $paymentId,
+            'tipo_pago' => 'corporativo',
+            'user_id'   => null,
+        ]);
+
+        if (!$master) {
+            return ['success' => false, 'error' => 'Pago corporativo no encontrado o no es un pago maestro.'];
+        }
+
+        $children = Pagos::find()
+            ->alias('p')
+            ->with(['userDatos', 'userDatos.clinica'])
+            ->where(['p.pago_corporativo_id' => $paymentId])
+            ->orderBy(['p.id' => SORT_ASC])
+            ->all();
+
+        $affiliates = [];
+        $totalUsd   = 0.0;
+        $totalBs    = 0.0;
+
+        foreach ($children as $child) {
+            /** @var Pagos $child */
+            $ud = $child->userDatos;
+
+            $nombres   = $ud ? (string) $ud->nombres   : '';
+            $apellidos = $ud ? (string) $ud->apellidos : '';
+            $tipoCed   = $ud ? (string) $ud->tipo_cedula : '';
+            $cedula    = $ud ? (string) $ud->cedula      : '';
+            $cedulaFmt = ($tipoCed && $cedula) ? "{$tipoCed}-{$cedula}" : ($cedula !== '' ? $cedula : 'N/A');
+
+            $montoUsd = (float) ($child->monto_pagado ?? 0);
+            $montoBs  = (float) ($child->monto_usd    ?? 0);
+
+            $totalUsd += $montoUsd;
+            $totalBs  += $montoBs;
+
+            $affiliates[] = [
+                'payment_id'       => (int) $child->id,
+                'user_id'          => (int) ($child->user_id ?? 0),
+                'nombres'          => $nombres,
+                'apellidos'        => $apellidos,
+                'nombre_completo'  => trim($nombres . ' ' . $apellidos),
+                'cedula'           => $cedula,
+                'cedula_formatted' => $cedulaFmt,
+                'tipo_cedula'      => $tipoCed,
+                'monto_usd'        => round($montoUsd, 2),
+                'monto_bs'         => round($montoBs,  2),
+                'payment_status'   => (string) $child->estatus,
+                'fecha_pago'       => (string) $child->fecha_pago,
+                'numero_referencia_pago'  => (string) ($child->numero_referencia_pago ?? ''),
+                'view_url'         => Yii::$app->urlManager->createUrl(['/pagos/view', 'id' => $child->id]),
+                'receipts_url'     => Yii::$app->urlManager->createUrl(['/pagos/view-receipts', 'payment_id' => $child->id]),
+            ];
+        }
+
+        return [
+            'success'                    => true,
+            'payment_id'                 => $paymentId,
+            'corporativo'                => $master->corporativo ? $master->corporativo->nombre : null,
+            'numero_referencia_pago'     => (string) ($master->numero_referencia_pago ?? ''),
+            'total'                      => round($totalUsd, 2),
+            'total_bs'                   => round($totalBs, 2),
+            'count'                      => count($affiliates),
+            'affiliates'                 => $affiliates,
+        ];
+    }
+
     private function validatePaymentCuotas($model, $selectedCuotaIds)
     {
         if (empty($selectedCuotaIds)) {
@@ -1025,7 +1149,6 @@ class PagosController extends Controller
         $selectedCuotasTotal = 0;
 
         foreach ($selectedCuotas as $cuota) {
-            // Skip cuotas that are already paid
             if ($cuota->estatus === 'pagada') {
                 Yii::$app->session->setFlash('error', "La cuota #{$cuota->id} ya está pagada.");
                 return false;
@@ -1033,7 +1156,6 @@ class PagosController extends Controller
             $selectedCuotasTotal += $cuota->monto_usd ?: $cuota->monto;
         }
 
-        // Allow small rounding differences
         if (abs($model->monto_pagado - $selectedCuotasTotal) > 0.01) {
             Yii::$app->session->setFlash(
                 'error',
@@ -1045,16 +1167,10 @@ class PagosController extends Controller
         return true;
     }
 
-    /**
-     * Generate receipts for an existing payment
-     * @param int $id Payment ID
-     * @return \yii\web\Response
-     */
     public function actionGenerateReceipts($id)
     {
         $payment = $this->findModel($id);
 
-        // When showing existing receipts or generating new ones
         $existingReceipts = Receipt::find()
             ->select('receipts.*')
             ->where(['payment_id' => $payment->id])
@@ -1067,7 +1183,6 @@ class PagosController extends Controller
             return $this->redirect(Yii::$app->request->referrer ?: ['contratos/index', 'user_id' => $payment->user_id]);
         }
 
-        // Check if payment has installments
         $installments = Cuotas::find()
             ->where(['id_pago' => $payment->id])
             ->all();
@@ -1077,7 +1192,6 @@ class PagosController extends Controller
             return $this->redirect(Yii::$app->request->referrer ?: ['contratos/index', 'user_id' => $payment->user_id]);
         }
 
-        // Generate receipts
         $receipts = ReceiptGenerator::generateForPayment($payment);
 
         if (!empty($receipts)) {
@@ -1107,12 +1221,11 @@ class PagosController extends Controller
     {
         $payment = $this->findModel($payment_id);
 
-        // Order by the cuota number (numero_cuota) to show receipts in correct order
         $receipts = Receipt::find()
             ->select('receipts.*')
             ->where(['payment_id' => $payment_id])
             ->leftJoin('cuotas', 'cuotas.id = receipts.installment_id')
-            ->orderBy(['cuotas.numero_cuota' => SORT_ASC])  // ✅ Order by cuota number
+            ->orderBy(['cuotas.numero_cuota' => SORT_ASC])
             ->all();
 
         $user = UserDatos::findOne($payment->user_id);
@@ -1124,12 +1237,6 @@ class PagosController extends Controller
         ]);
     }
 
-    /**
-     * View a single receipt as HTML in the browser
-     * @param int $id Receipt ID
-     * @return string
-     * @throws NotFoundHttpException
-     */
     public function actionViewReceiptHtml($id)
     {
         $receipt = Receipt::findOne($id);
@@ -1137,19 +1244,12 @@ class PagosController extends Controller
             throw new NotFoundHttpException('Recibo no encontrado.');
         }
 
-        // Return the HTML content directly
         Yii::$app->response->format = \yii\web\Response::FORMAT_RAW;
         Yii::$app->response->headers->set('Content-Type', 'text/html');
 
         return $receipt->html_content;
     }
 
-    /**
-     * Download a single receipt as HTML
-     * @param int $id Receipt ID
-     * @return \yii\web\Response
-     * @throws NotFoundHttpException
-     */
     public function actionDownloadReceipt($id)
     {
         $receipt = Receipt::findOne($id);
@@ -1157,7 +1257,6 @@ class PagosController extends Controller
             throw new NotFoundHttpException('Recibo no encontrado.');
         }
 
-        // Set the response headers for HTML download
         Yii::$app->response->format = \yii\web\Response::FORMAT_RAW;
         Yii::$app->response->headers->set('Content-Type', 'text/html');
         Yii::$app->response->headers->set('Content-Disposition', 'attachment; filename="recibo_' . $receipt->receipt_number . '.html"');
@@ -1165,12 +1264,6 @@ class PagosController extends Controller
         return $receipt->html_content;
     }
 
-    /**
-     * Download a single receipt as PDF
-     * @param int $id Receipt ID
-     * @return \yii\web\Response
-     * @throws NotFoundHttpException
-     */
     public function actionDownloadReceiptPdf($id)
     {
         $receipt = Receipt::findOne($id);
@@ -1178,21 +1271,16 @@ class PagosController extends Controller
             throw new NotFoundHttpException('Recibo no encontrado.');
         }
 
-        // Get the HTML content from the receipt
         $originalHtml = $receipt->html_content;
 
-        // Extract only the body content from the HTML (skip the DOCTYPE and header)
         preg_match('/<body[^>]*>(.*?)<\/body>/is', $originalHtml, $matches);
         $bodyContent = isset($matches[1]) ? $matches[1] : $originalHtml;
 
-        // Create a clean, optimized HTML for PDF
         $htmlContent = $this->prepareReceiptPdfHtml($bodyContent, $receipt);
 
-        // Create PDF using Dompdf
         $pdf = new \Dompdf\Dompdf();
         $pdf->setPaper('A4', 'portrait');
 
-        // Set options
         if (method_exists($pdf, 'setOptions')) {
             $options = new \Dompdf\Options();
             $options->setDefaultFont('dejavu sans');
@@ -1200,7 +1288,6 @@ class PagosController extends Controller
             $options->setIsRemoteEnabled(true);
             $options->setIsFontSubsettingEnabled(true);
             $options->setIsPhpEnabled(false);
-            // Increase memory limit for large tables
             $options->setDpi(96);
             $pdf->setOptions($options);
         }
@@ -1209,7 +1296,6 @@ class PagosController extends Controller
             $pdf->loadHtml($htmlContent);
             $pdf->render();
 
-            // Output the PDF as a download
             $filename = 'recibo_' . $receipt->receipt_number . '.pdf';
             return Yii::$app->response->sendContentAsFile(
                 $pdf->output(),
@@ -1226,12 +1312,6 @@ class PagosController extends Controller
         }
     }
 
-    /**
-     * Prepare clean HTML for PDF generation
-     * @param string $bodyContent
-     * @param Receipt $receipt
-     * @return string
-     */
     private function prepareReceiptPdfHtml($bodyContent, $receipt)
     {
         return '<!DOCTYPE html>
@@ -1240,211 +1320,39 @@ class PagosController extends Controller
         <meta charset="UTF-8">
         <title>Recibo ' . $receipt->receipt_number . '</title>
         <style>
-            /* ===== RESET ===== */
-            * {
-                margin: 0;
-                padding: 0;
-                box-sizing: border-box;
-            }
-            
-            /* ===== PAGE SETUP ===== */
-            @page {
-                margin: 0.6cm;
-                size: A4 portrait;
-            }
-            
-            /* ===== BODY ===== */
-            body {
-                font-family: "DejaVu Sans", Arial, sans-serif;
-                font-size: 9px;
-                line-height: 1.3;
-                color: #000;
-                background: #fff;
-            }
-            
-            /* ===== TABLES - CRITICAL FIX ===== */
-            table {
-                width: 100% !important;
-                border-collapse: collapse !important;
-                margin-bottom: 6px !important;
-                font-size: 8.5px !important;
-                page-break-inside: auto !important;
-                page-break-after: auto !important;
-            }
-            
-            table table {
-                margin-bottom: 0 !important;
-            }
-            
-            td, th {
-                border: 1px solid #000 !important;
-                padding: 3px 5px !important;
-                vertical-align: top !important;
-                page-break-inside: auto !important;
-                word-wrap: break-word !important;
-            }
-            
-            /* ===== ROW BREAK CONTROL ===== */
-            tr {
-                page-break-inside: avoid !important;
-                page-break-after: auto !important;
-            }
-            
-            /* ===== SUBTITLES ===== */
-            .subtitle {
-                background: #e8e8e8 !important;
-                padding: 4px 10px !important;
-                margin: 8px 0 4px 0 !important;
-                font-size: 10px !important;
-                font-weight: bold !important;
-                page-break-after: avoid !important;
-                page-break-inside: avoid !important;
-            }
-            
-            /* ===== TEXT STYLES ===== */
-            .text-center {
-                text-align: center !important;
-            }
-            .text-right {
-                text-align: right !important;
-            }
-            .text-left {
-                text-align: left !important;
-            }
-            .text-justify {
-                text-align: justify !important;
-            }
-            
-            /* ===== LOGO ===== */
-            .logo-container {
-                text-align: center !important;
-                padding: 6px 0 !important;
-                border-bottom: 1px solid #e8e8e8 !important;
-            }
-            .logo-container img {
-                max-width: 120px !important;
-                height: auto !important;
-            }
-            
-            /* ===== REGISTRATION INFO ===== */
-            .registration-info {
-                text-align: center !important;
-                padding: 4px 0 !important;
-                background: #f8f9fa !important;
-                border-bottom: 1px solid #e0e0e0 !important;
-            }
-            .reg-line {
-                font-size: 7.5px !important;
-                color: #495057 !important;
-            }
-            .rif-line {
-                font-size: 8.5px !important;
-                color: #0066cc !important;
-                font-weight: 600 !important;
-            }
-            
-            /* ===== TITLE ===== */
-            .title-container {
-                text-align: center !important;
-                padding: 5px 0 !important;
-                background: #1a3a6e !important;
-                color: white !important;
-            }
-            .title-container h1 {
-                font-size: 13px !important;
-                margin: 0 !important;
-                color: white !important;
-            }
-            .title-container h2 {
-                font-size: 10px !important;
-                margin: 2px 0 0 0 !important;
-                opacity: 0.9 !important;
-                color: white !important;
-            }
-            
-            /* ===== LEGAL ===== */
-            .legal {
-                font-size: 7px !important;
-                text-align: justify !important;
-                margin: 6px 0 !important;
-                line-height: 1.2 !important;
-            }
-            .footer {
-                font-size: 6px !important;
-                text-align: center !important;
-                margin-top: 6px !important;
-                padding-top: 4px !important;
-                border-top: 1px solid #ccc !important;
-                color: #666 !important;
-            }
-            .signature-line {
-                margin-top: 12px !important;
-                border-top: 1px solid #000 !important;
-                padding-top: 3px !important;
-            }
-            
-            /* ===== IMAGES ===== */
-            img {
-                max-width: 100% !important;
-                height: auto !important;
-            }
-            
-            /* ===== WRAPPER ===== */
-            .receipt-wrapper {
-                page-break-inside: auto !important;
-                page-break-after: auto !important;
-                page-break-before: auto !important;
-            }
-            
-            /* ===== SERVICES TABLE ===== */
-            .services-table td {
-                font-size: 7.5px !important;
-                padding: 2px 4px !important;
-            }
-            .services-table th {
-                font-size: 7.5px !important;
-                padding: 2px 4px !important;
-                background: #f0f0f0 !important;
-            }
-            
-            /* ===== RECEIPT INFO ===== */
-            .receipt-info-table td {
-                font-size: 8px !important;
-                padding: 2px 4px !important;
-            }
-            
-            /* ===== EXCLUSIONS ===== */
-            .exclusions-text {
-                font-size: 7px !important;
-                line-height: 1.1 !important;
-                padding: 3px 5px !important;
-            }
-            
-            /* ===== KEEP SECTIONS TOGETHER ===== */
-            .keep-together {
-                page-break-inside: avoid !important;
-                page-break-after: avoid !important;
-            }
-            
-            /* ===== FIX FOR BROKEN TABLES ===== */
-            td[colspan] {
-                text-align: center !important;
-            }
-            
-            /* ===== PRINT-OPTIMIZED ===== */
-            .no-print {
-                display: none !important;
-            }
-            
-            /* ===== RESPONSIVE ===== */
-            @media print {
-                body {
-                    margin: 0.5cm;
-                }
-                .no-print {
-                    display: none !important;
-                }
-            }
+            * { margin: 0; padding: 0; box-sizing: border-box; }
+            @page { margin: 0.6cm; size: A4 portrait; }
+            body { font-family: "DejaVu Sans", Arial, sans-serif; font-size: 9px; line-height: 1.3; color: #000; background: #fff; }
+            table { width: 100% !important; border-collapse: collapse !important; margin-bottom: 6px !important; font-size: 8.5px !important; page-break-inside: auto !important; page-break-after: auto !important; }
+            table table { margin-bottom: 0 !important; }
+            td, th { border: 1px solid #000 !important; padding: 3px 5px !important; vertical-align: top !important; page-break-inside: auto !important; word-wrap: break-word !important; }
+            tr { page-break-inside: avoid !important; page-break-after: auto !important; }
+            .subtitle { background: #e8e8e8 !important; padding: 4px 10px !important; margin: 8px 0 4px 0 !important; font-size: 10px !important; font-weight: bold !important; page-break-after: avoid !important; page-break-inside: avoid !important; }
+            .text-center { text-align: center !important; }
+            .text-right { text-align: right !important; }
+            .text-left { text-align: left !important; }
+            .text-justify { text-align: justify !important; }
+            .logo-container { text-align: center !important; padding: 6px 0 !important; border-bottom: 1px solid #e8e8e8 !important; }
+            .logo-container img { max-width: 120px !important; height: auto !important; }
+            .registration-info { text-align: center !important; padding: 4px 0 !important; background: #f8f9fa !important; border-bottom: 1px solid #e0e0e0 !important; }
+            .reg-line { font-size: 7.5px !important; color: #495057 !important; }
+            .rif-line { font-size: 8.5px !important; color: #0066cc !important; font-weight: 600 !important; }
+            .title-container { text-align: center !important; padding: 5px 0 !important; background: #1a3a6e !important; color: white !important; }
+            .title-container h1 { font-size: 13px !important; margin: 0 !important; color: white !important; }
+            .title-container h2 { font-size: 10px !important; margin: 2px 0 0 0 !important; opacity: 0.9 !important; color: white !important; }
+            .legal { font-size: 7px !important; text-align: justify !important; margin: 6px 0 !important; line-height: 1.2 !important; }
+            .footer { font-size: 6px !important; text-align: center !important; margin-top: 6px !important; padding-top: 4px !important; border-top: 1px solid #ccc !important; color: #666 !important; }
+            .signature-line { margin-top: 12px !important; border-top: 1px solid #000 !important; padding-top: 3px !important; }
+            img { max-width: 100% !important; height: auto !important; }
+            .receipt-wrapper { page-break-inside: auto !important; page-break-after: auto !important; page-break-before: auto !important; }
+            .services-table td { font-size: 7.5px !important; padding: 2px 4px !important; }
+            .services-table th { font-size: 7.5px !important; padding: 2px 4px !important; background: #f0f0f0 !important; }
+            .receipt-info-table td { font-size: 8px !important; padding: 2px 4px !important; }
+            .exclusions-text { font-size: 7px !important; line-height: 1.1 !important; padding: 3px 5px !important; }
+            .keep-together { page-break-inside: avoid !important; page-break-after: avoid !important; }
+            td[colspan] { text-align: center !important; }
+            .no-print { display: none !important; }
+            @media print { body { margin: 0.5cm; } .no-print { display: none !important; } }
         </style>
     </head>
     <body>
@@ -1455,12 +1363,6 @@ class PagosController extends Controller
     </html>';
     }
 
-    /**
-     * Download all receipts for a payment as a single PDF
-     * @param int $payment_id Payment ID
-     * @return \yii\web\Response
-     * @throws NotFoundHttpException
-     */
     public function actionDownloadAllReceiptsPdf($payment_id)
     {
         $payment = $this->findModel($payment_id);
@@ -1473,13 +1375,11 @@ class PagosController extends Controller
             throw new NotFoundHttpException('No se encontraron recibos para este pago.');
         }
 
-        // Combine all receipts HTML
         $combinedBody = '';
         foreach ($receipts as $index => $receipt) {
             if ($index > 0) {
                 $combinedBody .= '<div style="page-break-before: always; margin-top: 20px; border-top: 2px dashed #ccc; padding-top: 20px;"></div>';
             }
-            // Extract body content
             preg_match('/<body[^>]*>(.*?)<\/body>/is', $receipt->html_content, $matches);
             $bodyContent = isset($matches[1]) ? $matches[1] : $receipt->html_content;
             $combinedBody .= $bodyContent;
@@ -1487,7 +1387,6 @@ class PagosController extends Controller
 
         $htmlContent = $this->prepareReceiptPdfHtml($combinedBody, $receipts[0]);
 
-        // Create PDF using Dompdf
         $pdf = new \Dompdf\Dompdf();
         $pdf->setPaper('A4', 'portrait');
 
@@ -1521,11 +1420,6 @@ class PagosController extends Controller
         }
     }
 
-    /**
-     * Resend a receipt via email
-     * @param int $id Receipt ID
-     * @return \yii\web\Response
-     */
     public function actionResendReceiptEmail($id)
     {
         $receipt = Receipt::findOne($id);
@@ -1552,7 +1446,6 @@ class PagosController extends Controller
         }
 
         try {
-            // Send the receipt via email
             $result = NotificationHelper::sendReceiptNotification($receipt, $user, $payment);
 
             if ($result) {
@@ -1568,15 +1461,9 @@ class PagosController extends Controller
         return $this->redirect(Yii::$app->request->referrer ?: ['contratos/index', 'user_id' => $payment->user_id]);
     }
 
-    /**
-     * Resend all receipts for a payment via email
-     * @param int $payment_id Payment ID
-     * @return \yii\web\Response
-     */
     public function actionResendAllReceiptsEmail($payment_id)
     {
         $payment = $this->findModel($payment_id);
-        // When resending all receipts
         $receipts = Receipt::find()
             ->select('receipts.*')
             ->where(['payment_id' => $payment_id])

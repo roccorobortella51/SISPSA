@@ -330,12 +330,15 @@ $this->registerCss("
                 <i class="fas fa-info-circle text-blue-600 mr-3"></i> Información General de la <?= $termino ?>
             </h3>
             <div class="row g-3 mb-4">
+                <!-- Clínica Asociada -->
                 <div class="col-md-6">
                     <div class="info-card-body text-center">
                         <h5 class="text-muted">Clínica Asociada</h5>
                         <p class="h4 text-dark"><?= Html::encode($model->clinica->nombre) ?></p>
                     </div>
                 </div>
+
+                <!-- Servicios Médicos -->
                 <div class="col-md-6">
                     <div class="info-card-body text-center">
                         <h5 class="text-muted">Servicios Médicos</h5>
@@ -352,24 +355,16 @@ $this->registerCss("
                         ?>
                     </div>
                 </div>
-                <div class="col-md-6">
-                    <div class="info-card-body text-center">
-                        <h5 class="text-muted">Fecha del Evento de Salud</h5>
-                        <p class="h5 text-dark"><?= Yii::$app->formatter->asDate($model->fecha) ?></p>
-                    </div>
-                </div>
-                <div class="col-md-6">
-                    <div class="info-card-body text-center">
-                        <h5 class="text-muted">Hora del Evento de Salud</h5>
-                        <p class="h5 text-dark"><?= Yii::$app->formatter->asTime($model->hora) ?></p>
-                    </div>
-                </div>
+
+                <!-- Fecha de la Cita / Atención -->
                 <div class="col-md-6">
                     <div class="info-card-body text-center">
                         <h5 class="text-muted">Fecha de la <?= $termino ?></h5>
                         <p class="h5 text-dark"><?= Yii::$app->formatter->asDate($model->fecha_atencion) ?></p>
                     </div>
                 </div>
+
+                <!-- Hora de la Cita / Atención -->
                 <div class="col-md-6">
                     <div class="info-card-body text-center">
                         <h5 class="text-muted">Hora de la <?= $termino ?></h5>
@@ -377,13 +372,19 @@ $this->registerCss("
                     </div>
                 </div>
 
+                <!-- Afiliado -->
                 <div class="col-md-6">
                     <div class="info-card-body text-center">
                         <h5 class="text-muted">Afiliado</h5>
-                        <p class="h5 text-dark"><?= is_object($afiliado) ? Html::encode($afiliado->nombres . " " . $afiliado->apellidos . " (" . $afiliado->tipo_cedula . "-" . $afiliado->cedula . ")") : Html::encode($afiliado) ?></p>
+                        <p class="h5 text-dark">
+                            <?= is_object($afiliado)
+                                ? Html::encode($afiliado->nombres . " " . $afiliado->apellidos . " (" . $afiliado->tipo_cedula . "-" . $afiliado->cedula . ")")
+                                : Html::encode($afiliado) ?>
+                        </p>
                     </div>
                 </div>
-                <!-- ===== DOCTOR NAME ===== -->
+
+                <!-- Doctor -->
                 <div class="col-md-6">
                     <div class="info-card-body text-center">
                         <h5 class="text-muted">
@@ -401,7 +402,8 @@ $this->registerCss("
                         <?php endif; ?>
                     </div>
                 </div>
-                <!-- ===== ADMISSION ANALYST ===== -->
+
+                <!-- Analista de Admisión -->
                 <div class="col-md-6">
                     <div class="info-card-body text-center">
                         <h5 class="text-muted">

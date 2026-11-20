@@ -20,7 +20,15 @@ $estadosList = RmEstado::find()->select(['codigo', 'nombre'])->orderBy('nombre')
 $estadosData = \yii\helpers\ArrayHelper::map($estadosList, 'codigo', 'nombre');
 
 // Current photo URL with cache buster
-$currentPhotoUrl = !empty($userDatos->selfie) ? Yii::getAlias('@web/' . $userDatos->selfie) . '?v=' . time() : null;
+$selfiePath = !empty($userDatos->selfie) ? ltrim($userDatos->selfie, '/') : null;
+$selfieFullPath = $selfiePath ? Yii::getAlias('@webroot/' . $selfiePath) : null;
+$currentPhotoUrl = $selfieFullPath && is_file($selfieFullPath)
+    ? Yii::getAlias('@web/' . $selfiePath) . '?v=' . time()
+    : null;
+$gender = mb_strtolower(trim($userDatos->sexo ?? ''), 'UTF-8');
+$defaultAvatarUrl = in_array($gender, ['masculino', 'femenino'], true)
+    ? Yii::getAlias('@web/img/avatars/' . ($gender === 'femenino' ? 'woman.png' : 'man.png'))
+    : null;
 
 // Get current values for DepDrop initialization
 $currentEstado = $userDatos->estado;
@@ -201,6 +209,9 @@ $currentCiudad = $userDatos->ciudad;
                                     <?php if ($currentPhotoUrl): ?>
                                         <img id="current-photo-img" src="<?= $currentPhotoUrl ?>"
                                             style="max-width: 100px; max-height: 100px; border-radius: 8px;">
+                                    <?php elseif ($defaultAvatarUrl): ?>
+                                        <img id="current-photo-img" src="<?= Html::encode($defaultAvatarUrl) ?>" alt="Avatar predeterminado"
+                                            style="width: 100px; height: 100px; border-radius: 8px; object-fit: cover;">
                                     <?php else: ?>
                                         <div id="no-photo-message">
                                             <i class="fas fa-user-circle" style="font-size: 60px; color: #6c757d;"></i>

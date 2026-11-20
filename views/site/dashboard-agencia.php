@@ -44,6 +44,7 @@ $agencias = $agencias ?? [];
 ?>
 
 <div class="dashboard-agencia">
+    <?= $this->render('_welcome-video') ?>
 
     <!-- Welcome Banner -->
     <div class="row mb-4">

@@ -151,6 +151,8 @@ class CorporativoController extends Controller
         $activeCounts     = [];
         $registeredCounts = [];
         $suspendedCounts  = [];
+        $expiredCounts    = [];
+        $cancelledCounts  = [];
         $annulledCounts   = [];
 
         if (!empty($corpIds)) {
@@ -164,13 +166,15 @@ class CorporativoController extends Controller
                     'corp_id' => 'ud.afiliado_corporativo_id',
                     'user_id' => 'ud.id',
                     'bucket'  => "
-            CASE
-                WHEN BOOL_OR(c.estatus = :activo)     THEN 'active'
-                WHEN BOOL_OR(c.estatus = :registrado) THEN 'registered'
-                WHEN BOOL_OR(c.estatus = :suspendido) THEN 'suspended'
-                ELSE 'other'
-            END
-        ",
+    CASE
+        WHEN BOOL_OR(c.estatus = :activo)     THEN 'active'
+        WHEN BOOL_OR(c.estatus = :registrado) THEN 'registered'
+        WHEN BOOL_OR(c.estatus = :suspendido) THEN 'suspended'
+        WHEN BOOL_OR(c.estatus = :vencido)    THEN 'expired'
+        WHEN BOOL_OR(c.estatus = :cancelado)  THEN 'cancelled'
+        ELSE 'other'
+    END
+",
                 ])
                 ->from(['ud' => 'user_datos'])
                 ->innerJoin(['c' => 'contratos'], 'c.user_id = ud.id')
@@ -182,6 +186,8 @@ class CorporativoController extends Controller
                     ':activo'     => Contratos::STATUS_ACTIVO,
                     ':registrado' => Contratos::STATUS_REGISTRADO,
                     ':suspendido' => Contratos::STATUS_SUSPENDIDO,
+                    ':vencido'    => Contratos::STATUS_VENCIDO,
+                    ':cancelado'  => 'Cancelado',
                 ])
                 ->all(\Yii::$app->db);
 
@@ -196,6 +202,12 @@ class CorporativoController extends Controller
                         break;
                     case 'suspended':
                         $suspendedCounts[$corpId]  = ($suspendedCounts[$corpId]  ?? 0) + 1;
+                        break;
+                    case 'expired':
+                        $expiredCounts[$corpId]    = ($expiredCounts[$corpId]    ?? 0) + 1;
+                        break;
+                    case 'cancelled':
+                        $cancelledCounts[$corpId]  = ($cancelledCounts[$corpId]  ?? 0) + 1;
                         break;
                 }
             }
@@ -252,7 +264,8 @@ class CorporativoController extends Controller
         $totalAfiliadosRegistrados = array_sum($registeredCounts);
         $totalAfiliadosSuspendidos = array_sum($suspendedCounts);
         $totalAfiliadosAnulados    = array_sum($annulledCounts);
-
+        $totalAfiliadosVencidos    = array_sum($expiredCounts);
+        $totalAfiliadosCancelados  = array_sum($cancelledCounts);
         $stats = [
             [
                 'value'  => $totalCorp,
@@ -302,6 +315,22 @@ class CorporativoController extends Controller
                 'tone'   => 'teal',
                 'show'   => true,
             ],
+            [
+                'value'  => $totalAfiliadosVencidos,
+                'label'  => 'Afiliados Vencidos',
+                'helper' => 'Contrato vencido, sin renovar',
+                'icon'   => 'fa-hourglass-end',
+                'tone'   => 'amber',
+                'show'   => $totalAfiliadosVencidos > 0,
+            ],
+            [
+                'value'  => $totalAfiliadosCancelados,
+                'label'  => 'Afiliados Cancelados',
+                'helper' => 'Contrato cancelado',
+                'icon'   => 'fa-ban',
+                'tone'   => 'slate',
+                'show'   => $totalAfiliadosCancelados > 0,
+            ],
         ];
 
         return $this->render('index', [
@@ -310,6 +339,8 @@ class CorporativoController extends Controller
             'activeCounts'     => $activeCounts,
             'registeredCounts' => $registeredCounts,
             'suspendedCounts'  => $suspendedCounts,
+            'expiredCounts'    => $expiredCounts,       // ← NEW
+            'cancelledCounts'  => $cancelledCounts,     // ← NEW
             'annulledCounts'   => $annulledCounts,
             'stats'            => $stats,
             'isClinicUser'     => $isClinicUser,
@@ -690,7 +721,16 @@ class CorporativoController extends Controller
         if ($this->request->isPost) {
             if ($model->load($this->request->post())) {
 
-                // ========== NEW: For users with clinic roles, auto-assign their clinic ==========
+                // ── NEW: Guard — if `clinicas_ids` was absent from POST entirely
+                //         (malformed request / widget not rendered), treat as
+                //         empty so the `required` rule fires instead of silently
+                //         passing because the attribute was never touched.
+                if (!array_key_exists('clinicas_ids', (array) $this->request->post('Corporativo', []))) {
+                    $model->clinicas_ids = [];
+                }
+                // ── END NEW
+
+                // ========== For users with clinic roles, auto-assign their clinic ==========
                 $userRole = UserHelper::getMyRol();
                 if (in_array($userRole, $this->allowedClinicaRoles)) {
                     $clinicaId = UserHelper::getMyClinicaId();
@@ -698,7 +738,7 @@ class CorporativoController extends Controller
                         $model->clinicas_ids = [$clinicaId];
                     }
                 }
-                // ========== END OF NEW CODE ==========
+                // ========== END ==========
 
                 if ($model->save()) {
                     $usersIds = array_filter((array) $model->users_ids); // Elimina vacíos y nulls
@@ -722,12 +762,28 @@ class CorporativoController extends Controller
 
                     Yii::$app->session->setFlash('success', 'Corporativo creado exitosamente.');
                     return $this->redirect(['view', 'id' => $model->id]);
+                } else {
+                    // ── NEW: Surface validation errors to the user (e.g. missing clinics) ──
+                    Yii::error([
+                        'action'  => 'Corporativo::actionCreate',
+                        'errors'  => $model->getErrors(),
+                        'post'    => $this->request->post(),
+                    ], __METHOD__);
+
+                    Yii::$app->session->setFlash(
+                        'error',
+                        'Error al guardar el corporativo: ' . implode('; ', array_map(
+                            static fn($errors) => implode(', ', $errors),
+                            $model->getErrors()
+                        ))
+                    );
+                    // ── END NEW
                 }
             }
         } else {
             $model->loadDefaultValues();
 
-            // ========== NEW: Pre-select clinic for users with clinic roles ==========
+            // ========== Pre-select clinic for users with clinic roles ==========
             $userRole = UserHelper::getMyRol();
             if (in_array($userRole, $this->allowedClinicaRoles)) {
                 $clinicaId = UserHelper::getMyClinicaId();
@@ -735,7 +791,7 @@ class CorporativoController extends Controller
                     $model->clinicas_ids = [$clinicaId];
                 }
             }
-            // ========== END OF NEW CODE ==========
+            // ========== END ==========
         }
 
         return $this->render('create', [
@@ -754,12 +810,12 @@ class CorporativoController extends Controller
     {
         $model = $this->findModel($id);
 
-        // ========== NEW: Check if user has access to update this corporate ==========
+        // ========== Check if user has access to update this corporate ==========
         if (!$this->userHasAccessToCorporativo($id)) {
             Yii::$app->session->setFlash('error', 'No tiene permiso para editar este corporativo.');
             return $this->redirect(['index']);
         }
-        // ========== END OF NEW CHECK ==========
+        // ========== END ==========
 
         // Obtener los IDs de los afiliados que ya están asociados con este corporativo
         $afiliadosActuales = CorporativoUser::find()
@@ -769,7 +825,15 @@ class CorporativoController extends Controller
 
         if ($this->request->isPost && $model->load($this->request->post())) {
 
-            // ========== NEW: For users with clinic roles, ensure they keep their clinic ==========
+            // ── NEW: Guard — if `clinicas_ids` was absent from POST entirely,
+            //         treat as empty so the `required` rule fires instead of
+            //         silently passing because the attribute was never touched.
+            if (!array_key_exists('clinicas_ids', (array) $this->request->post('Corporativo', []))) {
+                $model->clinicas_ids = [];
+            }
+            // ── END NEW
+
+            // ========== For users with clinic roles, ensure they keep their clinic ==========
             $userRole = UserHelper::getMyRol();
             if (in_array($userRole, $this->allowedClinicaRoles)) {
                 $clinicaId = UserHelper::getMyClinicaId();
@@ -782,7 +846,7 @@ class CorporativoController extends Controller
                     }
                 }
             }
-            // ========== END OF NEW CODE ==========
+            // ========== END ==========
 
             $afiliadosSeleccionados = (array)($this->request->post('Corporativo')['users_ids'] ?? []);
             $afiliadosSeleccionados = array_filter($afiliadosSeleccionados);
@@ -830,14 +894,13 @@ class CorporativoController extends Controller
             if ($model->save()) {
 
                 // ============================================================
-                // NEW: Recompute aggregates on contratos_corporativos.
+                // Recompute aggregates on contratos_corporativos.
                 //
                 // `contratos_corporativos.cantidad_afiliados` and `monto_total`
                 // are frozen at the moment the corporate contract is created.
                 // Any change to the affiliate set (add/remove here, annul an
                 // individual contract elsewhere, unlink an affiliate, etc.)
-                // would otherwise leave those columns stale — which is exactly
-                // what caused the "25 vs 24" mismatch in `corporativo/view.php`.
+                // would otherwise leave those columns stale.
                 //
                 // We recompute them from the junction table, which IS the
                 // single source of truth for "who belongs to this corporate
@@ -886,9 +949,22 @@ class CorporativoController extends Controller
                 Yii::$app->session->setFlash('success', 'Corporativo actualizado exitosamente.');
                 return $this->redirect(['view', 'id' => $model->id]);
             } else {
-                Yii::$app->session->setFlash('error', 'Error al actualizar el corporativo: ' . implode(', ', array_map(function ($errors) {
-                    return implode(', ', $errors);
-                }, $model->getErrors())));
+                // ── NEW: Surface validation errors to the user (e.g. missing clinics) ──
+                Yii::error([
+                    'action'  => 'Corporativo::actionUpdate',
+                    'id'      => $model->id,
+                    'errors'  => $model->getErrors(),
+                    'post'    => $this->request->post(),
+                ], __METHOD__);
+
+                Yii::$app->session->setFlash(
+                    'error',
+                    'Error al actualizar el corporativo: ' . implode('; ', array_map(
+                        static fn($errors) => implode(', ', $errors),
+                        $model->getErrors()
+                    ))
+                );
+                // ── END NEW
             }
         }
 
@@ -3024,10 +3100,14 @@ class CorporativoController extends Controller
         );
 
         if (empty($group)) {
-            // Defensive: the anchor exists but its group lookup returned
-            // nothing (should never happen). Fall back to just the anchor.
             $group = [$anchor];
         }
+
+        // ── SELF-HEAL: ensure every eligible affiliate has a junction row. ──
+        // This makes the PDF the source of truth going forward, without
+        // changing the "read-only" contract of the rest of this action.
+        // The reconciliation is add-only and does not touch cuotas.
+        ContractHelper::reconcileCorporateContractAffiliates((int) $corporativo->id, $group);
 
         // Group the sibling rows by plan so we can render one section per plan.
         $persistedContracts = [];

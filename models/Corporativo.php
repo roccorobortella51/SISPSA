@@ -4,6 +4,7 @@ namespace app\models;
 
 use Yii;
 use yii\helpers\ArrayHelper;
+use yii\helpers\Html;
 use app\models\RmClinica;
 use app\models\User;
 use app\models\CorporativoClinica;
@@ -61,7 +62,7 @@ use app\models\Contratos;
  * @property CorporativoClinica[] $corporativoClinicas
  * @property RmClinica[] $clinicas
  * @property CorporativoUser[] $corporativoUsers
- * @property UserDatos[] $empleadosAsociados (CORRECTED: via afiliado_corporativo_id)
+ * @property UserDatos[] $empleadosAsociados (via afiliado_corporativo_id)
  * @property UserDatos[] $users (Legacy - via corporativo_user junction table)
  *
  * @property array $clinicas_ids
@@ -82,6 +83,18 @@ class Corporativo extends \yii\db\ActiveRecord
 
     /**
      * {@inheritdoc}
+     *
+     * DESIGN NOTE (2026-10-23):
+     *   - `rif`   is intentionally NOT unique. The same legal entity can
+     *             hold multiple corporate accounts (branches, plans,
+     *             business units). The row PK is what identifies a record.
+     *   - `email` is intentionally NOT unique. A single contact person
+     *             often manages several corporate records (accountant,
+     *             HR manager, shared inbox, etc.).
+     *
+     *   Both fields still have FORMAT rules (`string`, `email`) so junk
+     *   can't be saved. Non-blocking warnings are emitted in beforeSave()
+     *   via warnIfRifExists() / warnIfEmailExists().
      */
     public function rules()
     {
@@ -143,12 +156,25 @@ class Corporativo extends \yii\db\ActiveRecord
             [['contacto_cedula'], 'string', 'max' => 11, 'message' => 'El formato de la cédula es incorrecto (máx. 11 caracteres).'],
             [['estado', 'municipio', 'parroquia', 'contacto_cargo', 'ciudad'], 'string', 'max' => 100],
             [['codigo_asesor', 'tomo_registro', 'folio_registro', 'estatus'], 'string', 'max' => 50],
+
+            // `nombre` stays unique — it is the human-facing identifier
+            // of a corporate account and should not collide.
             [['nombre'], 'unique'],
+
+            // Email must be a well-formed address, but MAY repeat across rows.
             [['email'], 'email'],
-            [['email'], 'unique', 'message' => 'Este correo electrónico ya está registrado.'],
-            [['rif'], 'unique'],
+
+            // ⬇️ REMOVED: [['rif'], 'unique'],
+            // ⬇️ REMOVED: [['email'], 'unique', 'message' => 'Este correo electrónico ya está registrado.'],
+
             [['estatus'], 'default', 'value' => 'Activo'],
-            [['clinicas_ids', 'users_ids'], 'each', 'rule' => ['integer']],
+            // ── Clínicas Asociadas: at least one required ──
+            [['clinicas_ids'], 'required', 'message' => 'Debe seleccionar al menos una clínica.'],
+            [['clinicas_ids'], 'each', 'rule' => ['integer']],
+
+            // ── Safe rule for users_ids (optional) ──
+            [['users_ids'], 'safe'],
+            [['users_ids'], 'each', 'rule' => ['integer']],
         ];
     }
 
@@ -267,11 +293,11 @@ class Corporativo extends \yii\db\ActiveRecord
      * ============================================================
      * Gets employees associated with this corporate via the
      * afiliado_corporativo_id field in user_datos table.
-     * 
+     *
      * This is the correct way based on the business logic where:
      * - Employees are created with user_datos_type_id = 2 (Corporativo)
      * - They have afiliado_corporativo_id = this corporativo's id
-     * 
+     *
      * @return \yii\db\ActiveQuery
      */
     public function getEmpleadosAsociados()
@@ -318,10 +344,11 @@ class Corporativo extends \yii\db\ActiveRecord
                     ->andWhere(['<>', 'c.estatus', Contratos::STATUS_ANULADO])
             ]);
     }
+
     /**
      * Gets all employees for this corporate (alias for getEmpleadosAsociados).
      * Use this method for accurate employee counting.
-     * 
+     *
      * @return \yii\db\ActiveQuery
      */
     public function getEmployees()
@@ -331,7 +358,7 @@ class Corporativo extends \yii\db\ActiveRecord
 
     /**
      * Gets employee count for this corporate.
-     * 
+     *
      * @return int
      */
     public function getEmployeeCount()
@@ -384,6 +411,81 @@ class Corporativo extends \yii\db\ActiveRecord
     }
 
     // ============================================================
+    // NON-BLOCKING DUPLICATE WARNINGS
+    // ============================================================
+
+    /**
+     * Emits an informational flash if another corporate already uses this RIF.
+     *
+     * The RIF is NOT unique by design — the same legal entity can hold
+     * multiple corporate accounts (different plans, branches, or business
+     * units). This method does not block the save; it only surfaces a
+     * "heads up" to the operator so accidental duplicate entries are
+     * noticed.
+     *
+     * @return void
+     */
+    public function warnIfRifExists(): void
+    {
+        if ($this->hasErrors('rif') || empty($this->rif)) {
+            return;
+        }
+
+        $query = self::find()
+            ->where(['rif' => $this->rif])
+            ->andWhere(['IS', 'deleted_at', null]);
+
+        if (!$this->isNewRecord) {
+            $query->andWhere(['!=', 'id', $this->id]);
+        }
+
+        $existing = $query->select(['id', 'nombre'])->asArray()->one();
+
+        if ($existing) {
+            Yii::$app->session->setFlash(
+                'warning',
+                'El RIF <strong>' . Html::encode($this->rif) . '</strong> ya está registrado '
+                    . 'en otro corporativo (<em>' . Html::encode($existing['nombre']) . '</em>). '
+                    . 'Esto está permitido — el registro se guardará normalmente.'
+            );
+        }
+    }
+
+    /**
+     * Emits an informational flash if another corporate already uses this email.
+     *
+     * Same rationale as warnIfRifExists(): email is not unique by design,
+     * but operators should still be notified of reuse.
+     *
+     * @return void
+     */
+    public function warnIfEmailExists(): void
+    {
+        if ($this->hasErrors('email') || empty($this->email)) {
+            return;
+        }
+
+        $query = self::find()
+            ->where(['email' => $this->email])
+            ->andWhere(['IS', 'deleted_at', null]);
+
+        if (!$this->isNewRecord) {
+            $query->andWhere(['!=', 'id', $this->id]);
+        }
+
+        $existing = $query->select(['id', 'nombre'])->asArray()->one();
+
+        if ($existing) {
+            Yii::$app->session->setFlash(
+                'warning',
+                'El correo electrónico <strong>' . Html::encode($this->email) . '</strong> ya está '
+                    . 'registrado en otro corporativo (<em>' . Html::encode($existing['nombre']) . '</em>). '
+                    . 'Esto está permitido — el registro se guardará normalmente.'
+            );
+        }
+    }
+
+    // ============================================================
     // AFTER FIND - Load relations into virtual attributes
     // ============================================================
 
@@ -402,6 +504,28 @@ class Corporativo extends \yii\db\ActiveRecord
         // Using getEmpleadosAsociados() instead of getUsers()
         // ============================================================
         $this->users_ids = ArrayHelper::getColumn($this->getEmpleadosAsociados()->all(), 'id');
+    }
+
+    // ============================================================
+    // BEFORE SAVE - Non-blocking duplicate warnings
+    // ============================================================
+
+    /**
+     * {@inheritdoc}
+     *
+     * Emits non-blocking warnings when the RIF or email reuse another
+     * corporate record. Does not alter the save outcome.
+     */
+    public function beforeSave($insert)
+    {
+        if (!parent::beforeSave($insert)) {
+            return false;
+        }
+
+        $this->warnIfRifExists();
+        $this->warnIfEmailExists();
+
+        return true;
     }
 
     // ============================================================
@@ -442,7 +566,7 @@ class Corporativo extends \yii\db\ActiveRecord
 
     /**
      * Saves the many-to-many relationship with users (employees).
-     * 
+     *
      * NOTE: This method saves to the legacy corporativo_user junction table.
      * The actual business logic uses user_datos.afiliado_corporativo_id
      * which is handled separately in UserDatosController.

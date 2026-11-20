@@ -30,46 +30,122 @@ class CuotaController extends Controller
     // created by mass upload or by "update without contract" now use
     // STATUS_REGISTRADO. See CHANGELOG at the end of this file.
 
-    /**
-     * Daily cron job to check cuota statuses (run every day at 00:05)
-     * This handles grace period transitions and contract suspensions
-     *
-     * Uso: `yii cuota/daily-check`
-     */
     public function actionDailyCheck()
     {
         $this->stdout("╔══════════════════════════════════════════════════════════╗\n");
         $this->stdout("║        VERIFICACIÓN DIARIA DE CUOTAS - GRACE PERIOD      ║\n");
         $this->stdout("╚══════════════════════════════════════════════════════════╝\n\n");
 
-        $this->stdout("📅 Fecha: " . date('Y-m-d H:i:s') . "\n");
+        $today = date('Y-m-d');
+
+        $this->stdout("📅 Fecha de ejecución: {$today}\n");
         $this->stdout("⏱️  Período de gracia: " . Cuotas::GRACE_PERIOD_DAYS . " días\n\n");
 
-        // Step 1: Check cuota statuses (grace period transitions)
+        // ── Step 0 — Date-driven status sync
+        $this->stdout("0. Sincronizando estatus por fecha...\n");
+        $dateSync = $this->syncContractStatusesByDate($today);
+        $this->stdout("   📊 Activados: {$dateSync['activated']}\n");
+        $this->stdout("   📊 Vencidos: {$dateSync['expired']}\n");
+        $this->stdout("   📊 Registrados: {$dateSync['registered']}\n\n");
+
+        // ── Step 1 — Cuota grace-period transitions
         $this->stdout("1. Verificando estados de cuotas...\n");
         $stats = Cuotas::checkCuotasStatus();
-
         $this->stdout("   📊 Resultados:\n");
         $this->stdout("      - A período de gracias: {$stats['to_grace']}\n");
         $this->stdout("      - A vencidas (desde gracias): {$stats['to_vencida_from_grace']}\n");
         $this->stdout("      - A vencidas directas: {$stats['to_vencida_direct']}\n");
         $this->stdout("      - Total actualizadas: {$stats['total']}\n\n");
 
-        // Step 2: Check for contracts to suspend (vencidas after grace period)
+        // ── Step 2 — Suspend contracts with vencida cuotas
         $this->stdout("2. Verificando contratos para suspender...\n");
         $contratosSuspendidos = $this->checkContractsToSuspend();
-
         $this->stdout("   📊 Contratos suspendidos: {$contratosSuspendidos}\n\n");
 
-        // Step 3: Check for contracts to reactivate (if all cuotas are paid)
+        // ── Step 3 — Reactivate contracts fully paid
         $this->stdout("3. Verificando contratos para reactivar...\n");
         $contratosReactivados = $this->checkContractsToReactivate();
-
         $this->stdout("   📊 Contratos reactivados: {$contratosReactivados}\n\n");
 
         $this->stdout("✅ Verificación diaria completada.\n");
 
         return ExitCode::OK;
+    }
+
+    /**
+     * Flip contract statuses based purely on today's date.
+     *
+     * Rules (mutually exclusive):
+     *   1. today < fecha_ini                    → Registrado
+     *   2. fecha_ini <= today <= fecha_ven      → Activo (unless vencida cuotas → Suspendido)
+     *   3. today > fecha_ven                    → Vencido
+     *
+     * Excludes Anulado and Suspendido contracts — those are managed by the
+     * cuota-based rules in checkContractsToSuspend() / checkContractsToReactivate().
+     *
+     * @param  string|null $today  Y-m-d override (testing only). Null = real today.
+     * @return array{activated:int, expired:int, registered:int}
+     */
+    private function syncContractStatusesByDate(?string $today = null): array
+    {
+        $today = $today ?: date('Y-m-d');
+
+        $activated  = 0;
+        $expired    = 0;
+        $registered = 0;
+
+        $contracts = Contratos::find()
+            ->where(['NOT IN', 'estatus', [
+                self::STATUS_ANULADO,
+                self::STATUS_SUSPENDIDO,
+            ]])
+            ->andWhere(['IS NOT', 'fecha_ini', null])
+            ->andWhere(['IS NOT', 'fecha_ven', null])
+            ->all();
+
+        foreach ($contracts as $c) {
+
+            // ── Determine the date-driven target status
+            $target = null;
+
+            if ($today > $c->fecha_ven) {
+                $target = self::STATUS_VENCIDO;
+            } elseif ($today >= $c->fecha_ini && $today <= $c->fecha_ven) {
+                $target = self::STATUS_ACTIVO;
+            } elseif ($today < $c->fecha_ini) {
+                $target = self::STATUS_REGISTRADO;
+            }
+
+            if ($target === null || $c->estatus === $target) {
+                continue;
+            }
+
+            // ── Safety: never activate a contract that has vencida cuotas
+            if ($target === self::STATUS_ACTIVO) {
+                $hasVencidas = Cuotas::find()
+                    ->where(['contrato_id' => $c->id, 'estatus' => 'vencida'])
+                    ->exists();
+                if ($hasVencidas) {
+                    $target = self::STATUS_SUSPENDIDO;
+                }
+            }
+
+            $old = $c->estatus;
+            $c->estatus = $target;
+
+            if ($c->save(false)) {
+                if ($target === self::STATUS_ACTIVO)     $activated++;
+                if ($target === self::STATUS_VENCIDO)    $expired++;
+                if ($target === self::STATUS_REGISTRADO) $registered++;
+                $this->stdout("   🔄 Contrato #{$c->id}: {$old} → {$target}\n");
+            }
+        }
+
+        return [
+            'activated'  => $activated,
+            'expired'    => $expired,
+            'registered' => $registered,
+        ];
     }
 
     /**
@@ -896,6 +972,9 @@ class CuotaController extends Controller
     {
         $this->stdout("=== VERIFICACIÓN DIARIA DE CUOTAS ===\n");
         $this->stdout("Fecha: " . date('Y-m-d H:i:s') . "\n\n");
+
+        $this->stdout("0. Sincronizando estatus por fecha...\n");
+        $this->syncContractStatusesByDate();
 
         $this->stdout("1. Verificando cuotas vencidas...\n");
         $this->runAction('verificar-vencidas');

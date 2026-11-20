@@ -141,6 +141,7 @@ $config = [
             'site/logout',
             'site/error',
             'site/tabs-data',
+            'contratos/anular-post',
             'site/request-password-reset',      // Password reset request
             'site/reset-password',              // Password reset action
             'debug/*',

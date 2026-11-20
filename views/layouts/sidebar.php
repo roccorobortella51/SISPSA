@@ -149,6 +149,11 @@ if (!empty($userName) && $userName != 'Usuario') {
     $userInitials = 'U';
 }
 
+$gender = mb_strtolower(trim($userIdentity->userDatos->sexo ?? ''), 'UTF-8');
+$defaultAvatarUrl = in_array($gender, ['masculino', 'femenino'], true)
+    ? Yii::getAlias('@web/img/avatars/' . ($gender === 'femenino' ? 'woman.png' : 'man.png'))
+    : null;
+
 // Get user's email for tooltip
 $userEmail = $userIdentity->email ?? '';
 
@@ -172,6 +177,9 @@ $userEmail = $userIdentity->email ?? '';
                     <?php if ($photoExists && !empty($photoUrl)): ?>
                         <!-- Show selfie photo if exists -->
                         <img src="<?= $photoUrl ?>" class="img-circle elevation-2" alt="User Selfie" style="width: 90px; height: 90px; object-fit: cover; border: 3px solid rgba(255,255,255,0.3); cursor: pointer;">
+                    <?php elseif ($defaultAvatarUrl): ?>
+                        <img src="<?= Html::encode($defaultAvatarUrl) ?>" class="img-circle elevation-2" alt="Avatar predeterminado"
+                            style="width: 90px; height: 90px; object-fit: cover; border: 3px solid rgba(255,255,255,0.3); cursor: pointer;">
                     <?php else: ?>
                         <!-- Show initials avatar if no selfie -->
                         <div class="img-circle elevation-2 d-flex align-items-center justify-content-center" style="

@@ -9,6 +9,10 @@ $this->params['breadcrumbs'][] = $this->title;
 
 // Get user photo URL
 $photoUrl = !empty($userDatos->selfie) ? Yii::getAlias('@web/' . $userDatos->selfie) . '?v=' . time() : null;
+$gender = mb_strtolower(trim($userDatos->sexo ?? ''), 'UTF-8');
+$defaultAvatarUrl = in_array($gender, ['masculino', 'femenino'], true)
+    ? Yii::getAlias('@web/img/avatars/' . ($gender === 'femenino' ? 'woman.png' : 'man.png'))
+    : null;
 $userInitials = 'U';
 $displayName = 'Usuario';
 $userRole = 'Sin rol asignado';
@@ -39,6 +43,9 @@ if (!empty($userDatos->role)) {
                             <div style="position: relative; display: inline-block;">
                                 <?php if ($photoUrl && file_exists(Yii::getAlias('@webroot/' . $userDatos->selfie))): ?>
                                     <img src="<?= $photoUrl ?>"
+                                        alt="Foto de perfil" style="width: 80px; height: 80px; border-radius: 50%; border: 3px solid white; object-fit: cover;">
+                                <?php elseif ($defaultAvatarUrl): ?>
+                                    <img src="<?= Html::encode($defaultAvatarUrl) ?>" alt="Avatar predeterminado"
                                         style="width: 80px; height: 80px; border-radius: 50%; border: 3px solid white; object-fit: cover;">
                                 <?php else: ?>
                                     <div style="width: 80px; height: 80px; border-radius: 50%; background: white; display: flex; align-items: center; justify-content: center; font-size: 32px; font-weight: bold; color: #0F6CBD;">

@@ -345,7 +345,7 @@ class ContractHelper
 
         if ($anyContract && $anyContract->estatus === Contratos::STATUS_ANULADO) {
             $tooltip = self::generateContractTooltip($anyContract, $pendingPaymentStatus);
-            return Html::tag('span', '❌ Anulado', [
+            $statusBadge = Html::tag('span', '❌ Anulado', [
                 'class'          => 'badge badge-danger',
                 'title'          => $tooltip,
                 'data-toggle'    => 'tooltip',
@@ -353,6 +353,7 @@ class ContractHelper
                 'data-placement' => 'top',
                 'style'          => 'cursor: help; white-space: nowrap; display: inline-block;',
             ]);
+            return $statusBadge . ($pendingPaymentStatus ? ' ' . self::generatePendingPaymentBadge($pendingPaymentStatus) : '');
         }
 
         $contrato = Contratos::getContratoActivo($user->id);
@@ -370,17 +371,9 @@ class ContractHelper
             $statusClass = self::getContractStatusClass($contrato->estatus);
             $statusIcon  = self::getStatusIcon($contrato->estatus);
 
-            $pendingIndicator = '';
-            if ($pendingPaymentStatus && !empty($pendingPaymentStatus['has_pending'])) {
-                $pendingIndicator = Html::tag('span', '⏳ ' . $pendingPaymentStatus['count'], [
-                    'class'          => 'pending-payments-badge',
-                    'title'          => $pendingPaymentStatus['count'] . ' pago(s) pendiente(s)',
-                    'data-toggle'    => 'tooltip',
-                    'data-placement' => 'top',
-                    'data-html'      => 'true',
-                    'style'          => 'cursor: help; margin-left: 5px;',
-                ]);
-            }
+            $pendingIndicator = $pendingPaymentStatus && !empty($pendingPaymentStatus['has_pending'])
+                ? ' ' . self::generatePendingPaymentBadge($pendingPaymentStatus)
+                : '';
 
             return Html::tag('span', $statusIcon . ' ' . $statusText, [
                 'class'          => $statusClass,
@@ -395,18 +388,37 @@ class ContractHelper
         return self::generateNoContractBadge($user, $pendingPaymentStatus);
     }
 
+    private static function generatePendingPaymentBadge($pendingPaymentStatus)
+    {
+        $count = (int)($pendingPaymentStatus['count'] ?? 0);
+        $countLabel = $count . ' pago' . ($count === 1 ? '' : 's') . ' por conciliar';
+        $totalAmount = number_format((float)($pendingPaymentStatus['total_amount'] ?? 0), 2);
+
+        return Html::tag(
+            'span',
+            Html::tag('i', '', ['class' => 'fas fa-hourglass-half', 'aria-hidden' => 'true']) . ' ' . Html::encode($countLabel),
+            [
+                'class' => 'pending-payments-badge',
+                'title' => $countLabel . ' · Total pendiente: $' . $totalAmount,
+                'aria-label' => $countLabel . ', total pendiente $' . $totalAmount,
+                'style' => 'display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; border-radius: 12px; background: #fff4ce; color: #8a5700; font-size: 0.78rem; font-weight: 700; white-space: nowrap;',
+            ]
+        );
+    }
+
     public static function generateNoContractBadge($user, $pendingPaymentStatus = null)
     {
         if ($pendingPaymentStatus) {
             $tooltip = self::generateNoContractTooltip($user, $pendingPaymentStatus);
-            return Html::tag('span', '⚠️ ' . $pendingPaymentStatus['count'] . ' pago(s) sin contrato', [
-                'class'          => 'badge badge-warning',
+            $statusBadge = Html::tag('span', '📭 Sin Contrato', [
+                'class'          => 'badge badge-light',
                 'title'          => $tooltip,
                 'data-toggle'    => 'tooltip',
                 'data-html'      => 'true',
                 'data-placement' => 'top',
-                'style'          => 'cursor: help; white-space: nowrap; display: inline-block;',
+                'style'          => 'cursor: help; display: inline-block;',
             ]);
+            return $statusBadge . ' ' . self::generatePendingPaymentBadge($pendingPaymentStatus);
         }
 
         return Html::tag('span', '📭 Sin Contrato', [
@@ -1110,6 +1122,151 @@ class ContractHelper
 
         $all = self::findActiveCorporateContracts($corpId);
         return $all[0] ?? null;
+    }
+
+    /**
+     * Ensures every affiliate that SHOULD be covered by this corporate
+     * contract group has a row in contratos_corporativos_afiliados.
+     *
+     * A covered affiliate is one that:
+     *   - is linked to the corporate (user_datos.afiliado_corporativo_id)
+     *   - is a corporate-type affiliate (user_datos_type_id = 2)
+     *   - has at least one non-annulled individual contract
+     *   - has a valid plan_id
+     *
+     * Reconciliation is ADD-ONLY: it never deletes or mutates existing
+     * junction rows. It also never regenerates cuotas and never changes
+     * individual-contract statuses.
+     *
+     * @param  int                              $corporativoId
+     * @param  \app\models\ContratoCorporativo[] $group        Sibling rows (same nrocontrato)
+     * @return int                                            Number of rows inserted
+     */
+    public static function reconcileCorporateContractAffiliates(int $corporativoId, array $group): int
+    {
+        if (empty($group)) {
+            return 0;
+        }
+
+        // Map plan_id => ContratoCorporativo (the sibling that covers that plan)
+        $contractByPlan = [];
+        foreach ($group as $row) {
+            if (!$row instanceof \app\models\ContratoCorporativo) {
+                continue;
+            }
+            $contractByPlan[(int) $row->plan_id] = $row;
+        }
+
+        if (empty($contractByPlan)) {
+            return 0;
+        }
+
+        // All corporate affiliates with a live contract, grouped by plan
+        $affiliates = \app\models\UserDatos::find()
+            ->alias('ud')
+            ->select(['ud.id', 'ud.plan_id'])
+            ->where(['ud.afiliado_corporativo_id' => $corporativoId])
+            ->andWhere(['ud.user_datos_type_id' => 2])
+            ->andWhere(['IS', 'ud.deleted_at', null])
+            ->andWhere(['IS NOT', 'ud.plan_id', null])
+            ->andWhere([
+                'EXISTS',
+                (new \yii\db\Query())
+                    ->from(['c' => 'contratos'])
+                    ->where('c.user_id = ud.id')
+                    ->andWhere(['<>', 'c.estatus', \app\models\Contratos::STATUS_ANULADO]),
+            ])
+            ->asArray()
+            ->all();
+
+        if (empty($affiliates)) {
+            return 0;
+        }
+
+        $groupIds = array_map(static fn($c) => (int) $c->id, array_values($contractByPlan));
+
+        // Already-linked (contract, affiliate) pairs
+        $existing = (new \yii\db\Query())
+            ->select(['contrato_corporativo_id', 'user_datos_id'])
+            ->from('contratos_corporativos_afiliados')
+            ->where(['contrato_corporativo_id' => $groupIds])
+            ->all(\Yii::$app->db);
+
+        $existingPairs = [];
+        foreach ($existing as $row) {
+            $existingPairs[(int) $row['contrato_corporativo_id'] . ':' . (int) $row['user_datos_id']] = true;
+        }
+
+        $now  = date('Y-m-d H:i:s');
+        $rows = [];
+
+        foreach ($affiliates as $aff) {
+            $planId   = (int) $aff['plan_id'];
+            $contract = $contractByPlan[$planId] ?? null;
+
+            if (!$contract) {
+                // This affiliate's plan isn't part of this contract group.
+                continue;
+            }
+
+            $pairKey = (int) $contract->id . ':' . (int) $aff['id'];
+            if (isset($existingPairs[$pairKey])) {
+                continue;
+            }
+
+            // Find the affiliate's individual contract matching the corporate
+            // contract's vigencia, or fall back to their latest non-annulled one.
+            $individual = \app\models\Contratos::find()
+                ->where(['user_id' => $aff['id']])
+                ->andWhere(['!=', 'estatus', \app\models\Contratos::STATUS_ANULADO])
+                ->andWhere(['fecha_ini' => $contract->fecha_ini])
+                ->andWhere(['fecha_ven' => $contract->fecha_ven])
+                ->orderBy(['id' => SORT_DESC])
+                ->one();
+
+            if (!$individual) {
+                $individual = \app\models\Contratos::find()
+                    ->where(['user_id' => $aff['id']])
+                    ->andWhere(['!=', 'estatus', \app\models\Contratos::STATUS_ANULADO])
+                    ->orderBy(['fecha_ini' => SORT_DESC, 'id' => SORT_DESC])
+                    ->one();
+            }
+
+            $rows[] = [
+                (int) $contract->id,
+                (int) $aff['id'],
+                $individual ? (int) $individual->id : null,
+                (float) ($contract->monto_por_afiliado ?? 0),
+                $now,
+            ];
+        }
+
+        if (empty($rows)) {
+            return 0;
+        }
+
+        try {
+            \Yii::$app->db->createCommand()->batchInsert(
+                'contratos_corporativos_afiliados',
+                ['contrato_corporativo_id', 'user_datos_id', 'contrato_individual_id', 'precio_individual', 'created_at'],
+                $rows
+            )->execute();
+
+            \Yii::info(
+                "Reconciled " . count($rows) . " corporate-contract affiliate link(s) "
+                    . "for corporate #{$corporativoId}",
+                'contrato-corporativo'
+            );
+
+            return count($rows);
+        } catch (\Throwable $e) {
+            \Yii::error(
+                "Failed to reconcile corporate-contract affiliate links for corporate #{$corporativoId}: "
+                    . $e->getMessage(),
+                'contrato-corporativo'
+            );
+            return 0;
+        }
     }
 
     /**

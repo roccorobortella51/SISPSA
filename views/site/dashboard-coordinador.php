@@ -1346,6 +1346,7 @@ $pctCorporate      = $activeTotal > 0
     </style>
 
     <div class="dashboard-container">
+        <?= $this->render('_welcome-video') ?>
         <!-- ═══════════════════════════════════════════════════════ -->
         <!-- Header                                                    -->
         <!-- ═══════════════════════════════════════════════════════ -->

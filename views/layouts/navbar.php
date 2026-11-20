@@ -202,7 +202,17 @@ $randomMessage = $positiveMessages[array_rand($positiveMessages)];
             box-shadow: 0 2px 8px rgba(0,0,0,0.1);
             white-space: nowrap;
         ">
-            <div style="
+            <?php if (!empty($clinicaName)): ?>
+                <div class="welcome-clinic-location" title="Ubicación actual: <?= Html::encode($clinicaName) ?>">
+                    <i class="fas fa-map-marker-alt" aria-hidden="true"></i>
+                    <span class="welcome-clinic-location-text">
+                        <small class="welcome-clinic-label">UBICACIÓN ACTUAL</small>
+                        <strong><?= Html::encode($clinicaName) ?></strong>
+                    </span>
+                </div>
+                <span class="welcome-message-divider" aria-hidden="true"></span>
+            <?php endif; ?>
+            <div class="welcome-greeting-icon" style="
                 width: 28px;
                 height: 28px;
                 background: rgba(255,215,0,0.2);
@@ -230,68 +240,17 @@ $randomMessage = $positiveMessages[array_rand($positiveMessages)];
 
     <!-- Right navbar links -->
     <ul class="navbar-nav ml-auto align-items-center">
-        <!-- Clinic Name Display - Premium Glowing Badge with Red Medical Icon -->
-        <?php if (!empty($clinicaName)): ?>
-            <li class="nav-item" style="display: flex; align-items: center;">
-                <div class="clinic-premium" style="
-                background: linear-gradient(135deg, rgba(255,215,0,0.2), rgba(255,165,0,0.15));
-                border-radius: 12px;
-                padding: 5px 20px 5px 15px;
-                display: flex;
-                align-items: center;
-                gap: 12px;
-                border: 1px solid rgba(255,215,0,0.5);
-                box-shadow: 0 0 15px rgba(255,215,0,0.3);
-                transition: all 0.3s ease;
-                cursor: default;
-                position: relative;
-                overflow: hidden;
-            ">
-                    <!-- Animated shine effect -->
-                    <div style="
-                    position: absolute;
-                    top: 0;
-                    left: -100%;
-                    width: 100%;
-                    height: 100%;
-                    background: linear-gradient(90deg, transparent, rgba(255,255,255,0.3), transparent);
-                    transition: left 0.5s ease;
-                " class="shine"></div>
-
-                    <!-- RED Icon Container with Modern Clinic Building -->
-                    <div style="
-                    width: 42px;
-                    height: 42px;
-                    background: linear-gradient(135deg, #e74c3c, #c0392b);
-                    border-radius: 12px;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    box-shadow: 0 4px 12px rgba(231, 76, 60, 0.4);
-                    position: relative;
-                    transition: all 0.3s ease;
-                ">
-                        <i class="fas fa-clinic-medical" style="color: white; font-size: 22px;"></i>
-                    </div>
-
-                    <div>
-                        <div style="font-size: 9px; color: rgba(255,215,0,0.9); letter-spacing: 1px; font-weight: 700; text-transform: uppercase; line-height: 1.2;">
-                            <i class="fas fa-map-marker-alt mr-1"></i>UBICACIÓN ACTUAL
-                        </div>
-                        <div style="font-size: 13px; color: #ffd700; font-weight: 700; text-shadow: 0 1px 2px rgba(0,0,0,0.2); line-height: 1.3;">
-                            <i class="fas fa-building mr-1"></i><?= Html::encode($clinicaName) ?>
-                        </div>
-                    </div>
-                </div>
-            </li>
-        <?php endif; ?>
-
-        <!-- Modern Separator -->
-        <?php if (!empty($clinicaName)): ?>
-            <li class="nav-item" style="display: flex; align-items: center;">
-                <div style="height: 40px; width: 2px; background: linear-gradient(to bottom, transparent, rgba(255,255,255,0.5), transparent);"></div>
-            </li>
-        <?php endif; ?>
+        <li class="nav-item navbar-clock-item">
+            <div class="navbar-clock" role="timer" aria-label="Hora y fecha actual">
+                <span class="navbar-clock-icon" aria-hidden="true">
+                    <i class="far fa-clock"></i>
+                </span>
+                <span class="navbar-clock-details">
+                    <time id="navbar-clock-time" datetime="<?= date(DATE_ATOM) ?>">--:--:--</time>
+                    <span id="navbar-clock-date"></span>
+                </span>
+            </div>
+        </li>
 
         <!-- Enhanced Logout Button - Perfectly Centered -->
         <li class="nav-item" style="display: flex; align-items: center;">
@@ -321,38 +280,51 @@ $randomMessage = $positiveMessages[array_rand($positiveMessages)];
         align-items: center;
     }
 
-    /* Premium badge hover effect */
-    .clinic-premium {
-        animation: glow 2s ease-in-out infinite;
+    .welcome-clinic-location {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        max-width: 180px;
+        padding: 4px 10px;
+        border: 1px solid rgba(255, 215, 0, 0.38);
+        border-radius: 18px;
+        background: rgba(255, 215, 0, 0.14);
+        color: #ffd700;
     }
 
-    .clinic-premium:hover {
-        transform: translateY(-3px) scale(1.02);
-        box-shadow: 0 0 25px rgba(255, 215, 0, 0.5) !important;
+    .welcome-clinic-location > i {
+        flex: 0 0 auto;
+        font-size: 14px;
     }
 
-    .clinic-premium:hover .shine {
-        left: 100% !important;
+    .welcome-clinic-location-text {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        line-height: 1.15;
+        text-align: left;
     }
 
-    /* Red icon hover effect */
-    .clinic-premium:hover div:first-child {
-        transform: scale(1.05);
-        box-shadow: 0 6px 16px rgba(231, 76, 60, 0.6);
+    .welcome-clinic-label {
+        color: rgba(255, 255, 255, 0.8);
+        font-size: 8px;
+        font-weight: 700;
+        letter-spacing: 0.06em;
     }
 
-    @keyframes glow {
+    .welcome-clinic-location-text strong {
+        overflow: hidden;
+        color: #ffffff;
+        font-size: 11px;
+        font-weight: 700;
+        text-overflow: ellipsis;
+    }
 
-        0%,
-        100% {
-            box-shadow: 0 0 15px rgba(255, 215, 0, 0.3);
-            border-color: rgba(255, 215, 0, 0.5);
-        }
-
-        50% {
-            box-shadow: 0 0 25px rgba(255, 215, 0, 0.6);
-            border-color: rgba(255, 215, 0, 0.8);
-        }
+    .welcome-message-divider {
+        width: 1px;
+        height: 26px;
+        flex: 0 0 1px;
+        background: rgba(255, 255, 255, 0.35);
     }
 
     /* Logout button hover effect */
@@ -361,26 +333,61 @@ $randomMessage = $positiveMessages[array_rand($positiveMessages)];
         transform: translateX(3px);
     }
 
+    .navbar-clock-item {
+        margin-right: 8px;
+    }
+
+    .navbar-clock {
+        display: inline-flex;
+        align-items: center;
+        gap: 9px;
+        min-height: 40px;
+        padding: 5px 12px;
+        border: 1px solid rgba(255, 255, 255, 0.38);
+        border-radius: 10px;
+        background: rgba(0, 62, 115, 0.32);
+        color: #ffffff;
+        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 2px 6px rgba(0, 42, 84, 0.14);
+        font-variant-numeric: tabular-nums;
+    }
+
+    .navbar-clock-icon {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        background: rgba(255, 255, 255, 0.18);
+        color: #ffffff;
+        font-size: 15px;
+    }
+
+    .navbar-clock-details {
+        display: flex;
+        flex-direction: column;
+        gap: 1px;
+        line-height: 1.15;
+    }
+
+    #navbar-clock-time {
+        color: #ffffff;
+        font-size: 14px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+    }
+
+    #navbar-clock-date {
+        color: rgba(255, 255, 255, 0.9);
+        font-size: 10px;
+        font-weight: 600;
+        letter-spacing: 0.05em;
+        text-transform: uppercase;
+    }
+
     /* Remove default nav-link padding for better centering */
     .main-header .navbar-nav .nav-link {
         line-height: 1;
-    }
-
-    /* Pulse animation for the red icon */
-    @keyframes redPulse {
-
-        0%,
-        100% {
-            box-shadow: 0 4px 12px rgba(231, 76, 60, 0.4);
-        }
-
-        50% {
-            box-shadow: 0 4px 20px rgba(231, 76, 60, 0.8);
-        }
-    }
-
-    .clinic-premium div:first-child {
-        animation: redPulse 2s ease-in-out infinite;
     }
 
     /* Welcome message hover effect */
@@ -438,25 +445,42 @@ $randomMessage = $positiveMessages[array_rand($positiveMessages)];
     }
 
     @media (max-width: 768px) {
-        .clinic-premium {
-            padding: 5px 12px !important;
+        .navbar-clock-item {
+            margin-right: 2px;
         }
 
-        .clinic-premium div:first-child {
-            width: 36px;
-            height: 36px;
+        .navbar-clock {
+            min-height: 36px;
+            gap: 6px;
+            padding: 4px 8px;
         }
 
-        .clinic-premium div:first-child i {
-            font-size: 18px !important;
+        .navbar-clock-icon {
+            width: 24px;
+            height: 24px;
+            font-size: 13px;
         }
 
-        .clinic-premium div:last-child div:first-child {
-            font-size: 8px;
+        #navbar-clock-time {
+            font-size: 12px;
         }
 
-        .clinic-premium div:last-child div:last-child {
-            font-size: 11px;
+        #navbar-clock-date {
+            font-size: 9px;
+        }
+
+        .welcome-clinic-location {
+            max-width: 120px;
+            gap: 5px;
+            padding: 4px 7px;
+        }
+
+        .welcome-clinic-label {
+            display: none;
+        }
+
+        .welcome-clinic-location-text strong {
+            max-width: 85px;
         }
 
         .logout-btn span {
@@ -467,12 +491,12 @@ $randomMessage = $positiveMessages[array_rand($positiveMessages)];
             padding: 4px 12px !important;
         }
 
-        .welcome-message div:first-child {
+        .welcome-greeting-icon {
             width: 24px;
             height: 24px;
         }
 
-        .welcome-message div:first-child i {
+        .welcome-greeting-icon i {
             font-size: 12px;
         }
 
@@ -483,6 +507,33 @@ $randomMessage = $positiveMessages[array_rand($positiveMessages)];
 </style>
 
 <script>
+    const navbarClockTime = document.getElementById('navbar-clock-time');
+    const navbarClockDate = document.getElementById('navbar-clock-date');
+
+    function updateNavbarClock() {
+        if (!navbarClockTime || !navbarClockDate) return;
+
+        const now = new Date();
+        const timezone = 'America/Caracas';
+        navbarClockTime.textContent = new Intl.DateTimeFormat('en-US', {
+            timeZone: timezone,
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hour12: true
+        }).format(now);
+        navbarClockTime.dateTime = now.toISOString();
+        navbarClockDate.textContent = new Intl.DateTimeFormat('es-VE', {
+            timeZone: timezone,
+            weekday: 'short',
+            day: '2-digit',
+            month: 'short'
+        }).format(now);
+    }
+
+    updateNavbarClock();
+    window.setInterval(updateNavbarClock, 1000);
+
     // Battery of positive messages (same as PHP array)
     const positiveMessages = [
         '🌟 ¡Tú puedes lograr todo lo que te propongas hoy!',
@@ -557,16 +608,4 @@ $randomMessage = $positiveMessages[array_rand($positiveMessages)];
         });
     }
 
-    // Add shine animation on hover
-    document.querySelectorAll('.clinic-premium').forEach(badge => {
-        badge.addEventListener('mouseenter', function() {
-            const shine = this.querySelector('.shine');
-            if (shine) {
-                shine.style.left = '100%';
-                setTimeout(() => {
-                    shine.style.left = '-100%';
-                }, 500);
-            }
-        });
-    });
 </script>

@@ -3,6 +3,7 @@ $this->title = 'SISPSA';
 $this->params['breadcrumbs'] = [['label' => $this->title]];
 ?>
 <div class="container-fluid">
+    <?= $this->render('_welcome-video') ?>
     <div class="row">
         <div class="col-lg-6">
             <?= \hail812\adminlte\widgets\Alert::widget([

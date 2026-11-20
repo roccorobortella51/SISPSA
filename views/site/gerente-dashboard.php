@@ -400,6 +400,7 @@ $this->registerJsFile('https://cdn.jsdelivr.net/npm/chart.js@3.9.1/dist/chart.mi
 </style>
 
 <div class="dashboard-container">
+    <?= $this->render('_welcome-video') ?>
     <!-- Header -->
     <div class="dashboard-header">
         <div class="row align-items-center">

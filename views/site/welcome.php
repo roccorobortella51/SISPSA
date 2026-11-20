@@ -235,6 +235,7 @@ $this->title = 'Bienvenido a SISPSA';
         <p class="subtitle-paragraph animate" style="transition-delay: 0.2s">Tu viaje en el Sistema Integral de Salud comienza ahora. Explora todas las funcionalidades diseñadas para tu bienestar.</p>
     </div>
 
+    <?= $this->render('_welcome-video') ?>
 
     <div class="emergency-info-section">
         <div class="container text-center">

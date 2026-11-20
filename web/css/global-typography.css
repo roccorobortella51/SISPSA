@@ -1,0 +1,5 @@
+html,
+body,
+body :not(i):not(svg):not(path):not(.fa):not(.fas):not(.far):not(.fab):not(.fal):not(.fad):not(.fa-solid):not(.fa-regular):not(.fa-brands):not(.glyphicon):not(.material-icons):not(.material-icons-outlined):not(.material-icons-round):not(.material-icons-sharp):not(.material-icons-two-tone):not(.material-symbols-outlined):not(.material-symbols-rounded):not(.material-symbols-sharp):not(.flaticon):not([class^="flaticon-"]):not([class*=" flaticon-"]):not(.cryptocoins):not([class^="cc-"]):not([class*=" cc-"]) {
+    font-family: "Segoe UI", SegoeUI, "Helvetica Neue", Arial, sans-serif !important;
+}

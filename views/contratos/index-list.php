@@ -109,13 +109,12 @@ $statusClasses = [
                         $rowOffset = $dataProvider->pagination
                             ? $dataProvider->pagination->getOffset()
                             : 0;
-                        $rowNumber = $dataProvider->getTotalCount() - $rowOffset - $index;
+                        $rowNumber = $rowOffset + $index + 1;
                         $status = $contract->estatus ?: 'Registrado';
                         $statusClass = $statusClasses[$status] ?? 'badge-secondary';
-                        $canRenew = $status !== Contratos::STATUS_ANULADO
-                            && !empty($contract->fecha_ven)
-                            && $contract->fecha_ven < $today
-                            && !$hasMultipleContracts;
+                        $canRenew = $contract->isRenewable()
+                            && $contract->isLatestLiveContract();
+                        $daysLeft = $contract->daysUntilExpiry();
                         $printUrl = Url::to([
                             '/user-datos/generar-contratov',
                             'id' => $afiliado->id,
@@ -128,7 +127,10 @@ $statusClasses = [
                                 <span class="font-weight-bold text-dark">
                                     <?= Html::encode($contract->nrocontrato ?: 'Contrato #' . $contract->id) ?>
                                 </span>
-                                <small class="d-block text-muted">ID <?= (int)$contract->id ?></small>
+                                <small class="d-block text-muted">
+                                    ID <?= (int)$contract->id ?>
+                                    · Creado <?= Yii::$app->formatter->asDate($contract->created_at, 'php:d/m/Y') ?>
+                                </small>
                             </td>
                             <td><?= Html::encode($contract->plan ? $contract->plan->nombre : 'Sin plan') ?></td>
                             <td>
@@ -139,7 +141,20 @@ $statusClasses = [
                             <td class="text-center">
                                 <?= $contract->monto !== null ? Yii::$app->formatter->asCurrency($contract->monto, $contract->moneda ?: 'USD') : 'N/A' ?>
                             </td>
-                            <td><span class="badge <?= $statusClass ?>"><?= Html::encode($status) ?></span></td>
+                            <td>
+                                <span class="badge <?= $statusClass ?>"><?= Html::encode($status) ?></span>
+                                <?php if ($daysLeft !== null && $daysLeft >= 0 && $daysLeft <= Contratos::RENEWAL_WINDOW_DAYS && $status !== Contratos::STATUS_ANULADO): ?>
+                                    <small class="d-block mt-1 text-warning font-weight-bold">
+                                        <i class="fas fa-hourglass-half mr-1"></i>
+                                        Vence en <?= (int)$daysLeft ?> día<?= $daysLeft === 1 ? '' : 's' ?>
+                                    </small>
+                                <?php elseif ($daysLeft !== null && $daysLeft < 0 && $status !== Contratos::STATUS_ANULADO): ?>
+                                    <small class="d-block mt-1 text-danger font-weight-bold">
+                                        <i class="fas fa-exclamation-circle mr-1"></i>
+                                        Vencido hace <?= (int)abs($daysLeft) ?> día<?= abs($daysLeft) === 1 ? '' : 's' ?>
+                                    </small>
+                                <?php endif; ?>
+                            </td>
                             <td class="text-center text-nowrap">
                                 <?= Html::a('<i class="fas fa-eye"></i>', ['/contratos/view', 'id' => $contract->id], [
                                     'class' => 'btn btn-outline-primary btn-sm',
@@ -163,7 +178,10 @@ $statusClasses = [
                                 <?php if ($canRenew): ?>
                                     <?= Html::a('<i class="fas fa-sync-alt"></i><span class="sr-only">Generar nuevo contrato</span>', ['/contratos/renew', 'id' => $contract->id], [
                                         'class' => 'btn btn-outline-info btn-sm ml-1',
-                                        'title' => 'Generar Nuevo Contrato',
+                                        'title' => $contract->isExpired()
+                                            ? 'Generar un nuevo contrato (la cobertura anterior ya venció)'
+                                            : 'Generar un nuevo contrato por adelantado — la nueva cobertura comenzará el '
+                                            . Yii::$app->formatter->asDate($contract->getRenewalStartDate(), 'php:d/m/Y'),
                                         'aria-label' => 'Generar Nuevo Contrato',
                                     ]) ?>
                                 <?php endif; ?>

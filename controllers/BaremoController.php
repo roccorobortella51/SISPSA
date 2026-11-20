@@ -54,6 +54,11 @@ class BaremoController extends Controller
         $model = new Baremo();
 
         if ($model->load($this->request->post())) {
+            // Only editors can create a new baremo
+            $this->denyUnless(
+                $this->canEdit(),
+                'No tiene permisos para crear baremos.'
+            );
 
             $model->clinica_id = $clinica_id;
             $model->estatus = "Activo";
@@ -95,6 +100,12 @@ class BaremoController extends Controller
      */
     public function actionDownloadTemplate($clinica_id)
     {
+        // Only editors can download the import template
+        $this->denyUnless(
+            $this->canEdit(),
+            'No tiene permisos para descargar la plantilla de importación.'
+        );
+
         // Crear un nuevo objeto Spreadsheet
         $spreadsheet = new Spreadsheet();
         $sheet = $spreadsheet->getActiveSheet();
@@ -175,6 +186,12 @@ class BaremoController extends Controller
      */
     public function actionUpdate($id)
     {
+        // COORDINADOR-CLINICA is allowed to update; Asesor is not.
+        $this->denyUnless(
+            $this->canEdit(),
+            'No tiene permisos para editar baremos.'
+        );
+
         $model = $this->findModel($id);
 
         if ($this->request->isPost && $model->load($this->request->post()) && $model->save()) {
@@ -195,6 +212,12 @@ class BaremoController extends Controller
      */
     public function actionDelete($id)
     {
+        // COORDINADOR-CLINICA is NOT allowed to delete; only superadmin/GERENTE-*.
+        $this->denyUnless(
+            $this->canDelete(),
+            'No tiene permisos para eliminar baremos.'
+        );
+
         $model = $this->findModel($id);
         $clinica_id = $model->clinica_id;
 
@@ -211,6 +234,12 @@ class BaremoController extends Controller
      */
     public function actionDeleteAll($clinica_id)
     {
+        // Bulk delete is destructive - keep it restricted to superadmin/GERENTE-*.
+        $this->denyUnless(
+            $this->canDelete(),
+            'No tiene permisos para eliminar baremos.'
+        );
+
         // Verify the clinic exists
         $clinica = RmClinica::findOne($clinica_id);
         if (!$clinica) {
@@ -268,10 +297,21 @@ class BaremoController extends Controller
 
     public function actionUpdatestatus()
     {
+        // Only editors can toggle the status
+        $this->denyUnless(
+            $this->canEdit(),
+            'No tiene permisos para cambiar el estatus de baremos.'
+        );
+
         if (Yii::$app->request->isAjax and Yii::$app->request->post()) {
             $variables = Yii::$app->request->post();
 
             $model = Baremo::find()->where(['id' => $variables['id']])->one();
+
+            if (!$model) {
+                Yii::$app->response->format = \yii\web\Response::FORMAT_JSON;
+                return ['success' => false, 'message' => 'Baremo no encontrado.'];
+            }
 
             if ($model->estatus == "Activo") {
                 $model->estatus = "Inactivo";
@@ -280,7 +320,12 @@ class BaremoController extends Controller
                 $model->estatus = "Activo";
                 $model->save(false);
             }
+
+            Yii::$app->response->format = \yii\web\Response::FORMAT_JSON;
+            return ['success' => true, 'estatus' => $model->estatus];
         }
+
+        throw new BadRequestHttpException('Petición inválida.');
     }
 
     public function actionExportExcel()
@@ -324,17 +369,18 @@ class BaremoController extends Controller
     }
 
     /**
-     * Handles the upload and processing of the Excel file.
-     * @param int $clinica_id
-     * @return mixed
-     */
-    /**
      * Handles the upload and processing of the Excel file with duplicate prevention.
      * @param int $clinica_id
      * @return mixed
      */
     public function actionImportExcel($clinica_id)
     {
+        // Only editors can import from Excel
+        $this->denyUnless(
+            $this->canEdit(),
+            'No tiene permisos para importar baremos.'
+        );
+
         if (Yii::$app->request->isPost) {
             $file = UploadedFile::getInstanceByName('excelFile');
             if ($file) {
@@ -401,19 +447,19 @@ class BaremoController extends Controller
                         $costo = $cleanNumber($row[3] ?? 0); // Costo from Column D
                         $precio = $cleanNumber($row[4] ?? 0); // Precio from Column E
 
-                        // --- DUPLICATE CHECK: Check if record with the same service name and description already exists for this clinic ---
+                        // --- DUPLICATE CHECK ---
                         $existingBaremo = Baremo::find()
                             ->where([
                                 'clinica_id' => $clinica_id,
                                 'nombre_servicio' => $serviceName,
-                                'descripcion' => $description, // Now only checking Name and Description for uniqueness
+                                'descripcion' => $description,
                             ])
                             ->one();
 
                         if ($existingBaremo) {
                             $skippedCount++;
                             $errors[] = "Fila {$rowNumber}: Ya existe un baremo idéntico ('{$serviceName}' - '{$description}'). Skipped.";
-                            continue; // Skip this row - duplicate found
+                            continue;
                         }
 
                         $baremo = new Baremo();
@@ -434,7 +480,6 @@ class BaremoController extends Controller
                             $baremo->addError('nombre_servicio', "El nombre del servicio está vacío.");
                         }
 
-                        // Allow zero price for records with N/A
                         if ($baremo->precio < 0) {
                             $baremo->addError('precio', "El precio no puede ser negativo.");
                         }
@@ -474,7 +519,6 @@ class BaremoController extends Controller
                             $message .= "❌ {$errorCount} errores encontrados\n";
                         }
 
-                        // Show first 3 errors if any
                         if ($errorCount > 0) {
                             $truncatedErrors = array_slice($errors, 0, 3);
                             $message .= "\nErrores principales:\n- " . implode("\n- ", $truncatedErrors);
@@ -498,6 +542,7 @@ class BaremoController extends Controller
         }
         throw new BadRequestHttpException('Petición inválida.');
     }
+
     /**
      * Exports Baremos for a specific clinic to Excel file
      * @param int $clinica_id
@@ -522,15 +567,13 @@ class BaremoController extends Controller
         $spreadsheet = new \PhpOffice\PhpSpreadsheet\Spreadsheet();
         $sheet = $spreadsheet->getActiveSheet();
 
-        // Sanitize sheet title - remove invalid characters and limit length
+        // Sanitize sheet title
         $sheetTitle = 'Baremos_' . $clinica->nombre;
-        // Remove invalid characters: * : / \ ? [ ]
         $sheetTitle = str_replace(['*', ':', '/', '\\', '?', '[', ']'], '_', $sheetTitle);
-        // Limit to 31 characters (Excel's maximum)
         $sheetTitle = mb_substr($sheetTitle, 0, 31);
         $sheet->setTitle($sheetTitle);
 
-        // Set headers - removed Estatus and Fecha de Creación
+        // Set headers
         $headers = [
             'A1' => '#',
             'B1' => 'Área',
@@ -540,7 +583,6 @@ class BaremoController extends Controller
             'F1' => 'Precio',
         ];
 
-        // Apply headers
         foreach ($headers as $cell => $value) {
             $sheet->setCellValue($cell, $value);
         }
@@ -573,7 +615,6 @@ class BaremoController extends Controller
             $sheet->setCellValue('E' . $rowNumber, $baremo->costo);
             $sheet->setCellValue('F' . $rowNumber, $baremo->precio);
 
-            // Apply number formatting for Cost and Price columns
             $sheet->getStyle('E' . $rowNumber)->getNumberFormat()->setFormatCode('"$"#,##0.00');
             $sheet->getStyle('F' . $rowNumber)->getNumberFormat()->setFormatCode('"$"#,##0.00');
 
@@ -619,5 +660,55 @@ class BaremoController extends Controller
                 unlink($tempFile);
             }
         });
+    }
+
+    // =====================================================================
+    // ROLE-BASED ACCESS HELPERS
+    // Keep permission logic centralized so it can't drift between actions.
+    // =====================================================================
+
+    /**
+     * Returns the current user's role, or null if not authenticated.
+     */
+    private function currentRole(): ?string
+    {
+        return \app\components\UserHelper::getMyRol();
+    }
+
+    /**
+     * Roles allowed to create/edit baremos and toggle status.
+     * COORDINADOR-CLINICA is explicitly included.
+     */
+    private function canEdit(): bool
+    {
+        return in_array($this->currentRole(), [
+            'superadmin',
+            'COORDINADOR-CLINICA',
+            'GERENTE-OPERACIONES',
+            'GERENTE-COMERCIALIZACION',
+        ], true);
+    }
+
+    /**
+     * Roles allowed to delete baremos.
+     * COORDINADOR-CLINICA is explicitly EXCLUDED.
+     */
+    private function canDelete(): bool
+    {
+        return in_array($this->currentRole(), [
+            'superadmin',
+            'GERENTE-OPERACIONES',
+            'GERENTE-COMERCIALIZACION',
+        ], true);
+    }
+
+    /**
+     * Throws a 403 ForbiddenHttpException if the condition is not met.
+     */
+    private function denyUnless(bool $condition, string $message = 'No tiene permisos para realizar esta acción.'): void
+    {
+        if (!$condition) {
+            throw new \yii\web\ForbiddenHttpException($message);
+        }
     }
 }

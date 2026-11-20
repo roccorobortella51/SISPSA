@@ -230,7 +230,7 @@ $this->registerCss(<<<CSS
 /* Drawer */
 .ms-drawer {
     position: fixed; top: 0; right: 0; bottom: 0;
-    width: min(520px, 92vw);
+    width: min(680px, 95vw);              /* ↑ widened again */
     background: #fff;
     box-shadow: -8px 0 32px rgba(0,0,0,0.18);
     transform: translateX(100%);
@@ -243,62 +243,82 @@ $this->registerCss(<<<CSS
 /* Header */
 .ms-drawer-header {
     display: flex; align-items: center; justify-content: space-between;
-    padding: 18px 22px;
+    padding: 22px 26px;
     border-bottom: 1px solid #edebe9;
     background: #faf9f8;
 }
-.ms-drawer-header-left { display: flex; align-items: center; gap: 12px; }
+.ms-drawer-header-left { display: flex; align-items: center; gap: 16px; }
 .ms-drawer-icon {
-    width: 40px; height: 40px; border-radius: 8px;
+    width: 54px; height: 54px; border-radius: 12px;
     display: flex; align-items: center; justify-content: center;
-    color: #fff; font-size: 18px;
+    color: #fff; font-size: 26px;         /* ↑ */
     transition: background .2s ease;
 }
-.ms-drawer-title { margin: 0; font-size: 1.15rem; font-weight: 600; color: #201f1e; }
-.ms-drawer-subtitle { color: #605e5c; font-size: .82rem; }
+.ms-drawer-title {
+    margin: 0;
+    font-size: 1.85rem;                   /* ↑ was 1.6rem */
+    font-weight: 700;
+    color: #201f1e;
+}
+.ms-drawer-subtitle {
+    color: #605e5c;
+    font-size: 1.2rem;                    /* ↑ was 1.05rem */
+}
 .ms-drawer-close {
     border: 0; background: transparent;
-    width: 36px; height: 36px; border-radius: 6px;
+    width: 50px; height: 50px; border-radius: 10px;
     color: #605e5c; cursor: pointer;
+    font-size: 1.6rem;                    /* ↑ */
     transition: background .15s ease;
 }
 .ms-drawer-close:hover { background: #edebe9; color: #201f1e; }
 
 /* Body */
-.ms-drawer-body { flex: 1 1 auto; overflow-y: auto; padding: 20px 22px; }
+.ms-drawer-body { flex: 1 1 auto; overflow-y: auto; padding: 24px 26px; }
 
 /* State card */
 .ms-state-card {
     background: #faf9f8;
-    border-left: 4px solid #0078d4;
-    border-radius: 8px;
-    padding: 14px 16px;
-    margin-bottom: 20px;
+    border-left: 6px solid #0078d4;
+    border-radius: 12px;
+    padding: 18px 20px;
+    margin-bottom: 26px;
     transition: border-color .25s ease;
 }
 .ms-state-card-head {
-    display: flex; align-items: center; gap: 8px;
-    margin-bottom: 6px; flex-wrap: wrap;
+    display: flex; align-items: center; gap: 12px;
+    margin-bottom: 10px; flex-wrap: wrap;
 }
-.ms-state-card-head strong { font-size: 1rem; }
-.ms-state-card-msg { margin: 0 0 4px 0; color: #323130; font-size: .95rem; }
+.ms-state-card-head i { font-size: 1.65rem; }        /* ↑ */
+.ms-state-card-head strong { font-size: 1.65rem; }   /* ↑ was 1.4rem */
+.ms-state-card-msg {
+    margin: 0 0 8px 0;
+    color: #323130;
+    font-size: 1.35rem;                   /* ↑ was 1.15rem */
+    line-height: 1.5;
+}
+.ms-state-card .badge { font-size: 1.15rem !important; padding: 10px 16px !important; }  /* ↑ */
+.ms-state-card small { font-size: 1.15rem !important; }                                   /* ↑ */
 
 /* Section */
-.ms-section { margin-bottom: 22px; }
+.ms-section { margin-bottom: 28px; }
 .ms-section-title {
-    font-size: .95rem; font-weight: 600; color: #201f1e;
-    margin: 0 0 10px 0; padding-bottom: 6px;
-    border-bottom: 1px solid #edebe9;
+    font-size: 1.45rem;                   /* ↑ was 1.25rem */
+    font-weight: 700;
+    color: #201f1e;
+    margin: 0 0 14px 0;
+    padding-bottom: 9px;
+    border-bottom: 2px solid #edebe9;
 }
 
 /* ✅ Responsibility radio group */
 .ms-responsible-group {
-    display: flex; flex-direction: column; gap: 10px;
+    display: flex; flex-direction: column; gap: 14px;
 }
 .ms-responsible-option {
-    display: flex; align-items: flex-start; gap: 12px;
-    border: 1.5px solid #edebe9; border-radius: 8px;
-    padding: 12px 14px; cursor: pointer;
+    display: flex; align-items: flex-start; gap: 16px;
+    border: 2px solid #edebe9; border-radius: 12px;
+    padding: 16px 18px; cursor: pointer;
     background: #faf9f8;
     transition: all .18s ease;
     margin: 0;
@@ -310,71 +330,104 @@ $this->registerCss(<<<CSS
 }
 .ms-responsible-option input[type="radio"] { display: none; }
 .ms-responsible-radio {
-    flex: 0 0 auto; width: 20px; height: 20px; border-radius: 50%;
-    border: 2px solid #8a8886; position: relative; margin-top: 2px;
+    flex: 0 0 auto;
+    width: 28px; height: 28px;            /* ↑ bigger target */
+    border-radius: 50%;
+    border: 2px solid #8a8886;
+    position: relative;
+    margin-top: 4px;
     transition: border-color .18s ease;
 }
 .ms-responsible-option.is-selected .ms-responsible-radio { border-color: #0078d4; }
 .ms-responsible-option.is-selected .ms-responsible-radio::after {
-    content: ''; position: absolute; inset: 3px;
+    content: ''; position: absolute; inset: 5px;
     border-radius: 50%; background: #0078d4;
 }
-.ms-responsible-content { display: flex; flex-direction: column; gap: 3px; }
-.ms-responsible-title { font-weight: 600; color: #201f1e; font-size: .95rem; }
-.ms-responsible-desc  { font-size: .82rem; color: #605e5c; line-height: 1.35; }
+.ms-responsible-content { display: flex; flex-direction: column; gap: 8px; }
+.ms-responsible-title {
+    font-weight: 700;
+    color: #201f1e;
+    font-size: 1.45rem;                   /* ↑ was 1.25rem */
+}
+.ms-responsible-title i { font-size: 1.35rem; }    /* ↑ */
+.ms-responsible-desc {
+    font-size: 1.2rem;                    /* ↑ was 1.05rem */
+    color: #605e5c;
+    line-height: 1.5;
+}
 
 /* Info grid */
-.ms-info-grid { display: grid; grid-template-columns: 1fr; gap: 8px; }
+.ms-info-grid { display: grid; grid-template-columns: 1fr; gap: 12px; }
 .ms-info-row {
     display: flex; justify-content: space-between; align-items: center;
-    gap: 12px; padding: 8px 0;
+    gap: 16px; padding: 12px 0;
     border-bottom: 1px dashed #f3f2f1;
 }
 .ms-info-row:last-child { border-bottom: 0; }
-.ms-info-label { color: #605e5c; font-size: .82rem; text-transform: uppercase; letter-spacing: .4px; }
-.ms-info-value { color: #201f1e; font-size: .95rem; text-align: right; }
+.ms-info-label {
+    color: #605e5c;
+    font-size: 1.2rem;                    /* ↑ was 1.05rem */
+    text-transform: uppercase;
+    letter-spacing: .4px;
+    font-weight: 600;
+}
+.ms-info-value {
+    color: #201f1e;
+    font-size: 1.4rem;                    /* ↑ was 1.2rem */
+    text-align: right;
+}
+.ms-info-row #msInfoCost { font-size: 1.85rem !important; }   /* ↑ cost emphasis */
 
 /* Services */
-.ms-services { margin-top: 12px; }
+.ms-services { margin-top: 18px; }
 .ms-services-title {
-    font-size: .82rem; color: #605e5c;
-    text-transform: uppercase; letter-spacing: .4px;
-    margin-bottom: 6px;
+    font-size: 1.2rem;                    /* ↑ was 1.05rem */
+    color: #605e5c;
+    text-transform: uppercase;
+    letter-spacing: .4px;
+    font-weight: 600;
+    margin-bottom: 10px;
 }
 .ms-services-list { list-style: none; padding: 0; margin: 0; }
 .ms-services-list li {
     display: flex; justify-content: space-between;
-    padding: 6px 0; border-bottom: 1px dashed #f3f2f1;
-    font-size: .9rem;
+    padding: 10px 0; border-bottom: 1px dashed #f3f2f1;
+    font-size: 1.35rem;                   /* ↑ was 1.15rem */
 }
 .ms-services-list li:last-child { border-bottom: 0; }
 
 /* Textarea */
 .ms-textarea {
-    border-radius: 6px; resize: vertical;
+    border-radius: 10px; resize: vertical;
     border-color: #edebe9;
+    font-size: 1.35rem;                   /* ↑ */
+    line-height: 1.5;
+    padding: 14px 16px;
 }
 .ms-textarea:focus {
     border-color: #0078d4;
     box-shadow: 0 0 0 .2rem rgba(0,120,212,.15);
 }
+.ms-section .form-text { font-size: 1.15rem !important; }  /* ↑ */
 
 /* Error */
 .ms-error {
     color: #d13438; background: #fdf3f4;
-    border: 1px solid #f3d4d4; border-radius: 6px;
-    padding: 8px 12px; font-size: .85rem;
+    border: 1px solid #f3d4d4; border-radius: 8px;
+    padding: 12px 16px;
+    font-size: 1.2rem;                    /* ↑ */
 }
 
 /* Footer */
 .ms-drawer-footer {
-    display: flex; justify-content: flex-end; gap: 10px;
-    padding: 14px 22px;
+    display: flex; justify-content: flex-end; gap: 14px;
+    padding: 18px 26px;
     border-top: 1px solid #edebe9;
     background: #faf9f8;
 }
+.ms-drawer-footer .btn { font-size: 1.35rem; }         /* ↑ */
 .ms-btn-danger {
-    background: #d13438; border-color: #d13438; color: #fff; font-weight: 600;
+    background: #d13438; border-color: #d13438; color: #fff; font-weight: 700;
 }
 .ms-btn-danger:hover { background: #a4262c; border-color: #a4262c; color: #fff; }
 .ms-btn-danger:disabled { opacity: .6; cursor: not-allowed; }
@@ -394,15 +447,37 @@ $this->registerJs(<<<JS
     var canEarly = drawer.getAttribute('data-can-early') === '1';
     var isPast   = drawer.getAttribute('data-is-past')   === '1';
 
-    // -------- Open --------
+        // -------- Open --------
     window.msOpenCancelDrawer = function () {
+        var body = drawer.querySelector('.ms-drawer-body');
+
+        // ✅ Force scroll to top BEFORE the drawer becomes visible
+        if (body) { body.scrollTop = 0; }
+
         requestAnimationFrame(function () {
             drawer.classList.add('ms-drawer-open');
             overlay.classList.add('ms-drawer-open');
             drawer.setAttribute('aria-hidden', 'false');
             overlay.setAttribute('aria-hidden', 'false');
-            var ta = document.getElementById('msCancelReason');
-            if (ta) { setTimeout(function () { ta.focus(); }, 320); }
+
+            // ✅ Also reset after the CSS transition starts
+            if (body) { body.scrollTop = 0; }
+
+            // ✅ Focus the FIRST interactive control (the radio),
+            //    NOT the textarea at the bottom — so the browser
+            //    never scrolls the drawer down.
+            setTimeout(function () {
+                if (body) { body.scrollTop = 0; }
+                var firstRadio = drawer.querySelector('input[name="responsible"]:checked')
+                              || drawer.querySelector('input[name="responsible"]');
+                if (firstRadio) {
+                    // Use preventScroll where supported (all modern browsers)
+                    try { firstRadio.focus({ preventScroll: true }); }
+                    catch (e) { /* older browsers: just skip */ }
+                } else {
+                    drawer.focus({ preventScroll: true });
+                }
+            }, 340);
         });
     };
 

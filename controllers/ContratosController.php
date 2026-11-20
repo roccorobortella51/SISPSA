@@ -49,7 +49,9 @@ class ContratosController extends Controller
         $afiliado = UserDatos::find()->where(['id' => $user_id])->one();
         $searchModel = new ContratosSearch();
         $dataProvider = $searchModel->search(Yii::$app->request->queryParams);
-        $dataProvider->query->andFilterWhere(['=', 'user_id', $user_id]);
+        $dataProvider->query
+            ->andFilterWhere(['=', 'user_id', $user_id])
+            ->orderBy(['id' => SORT_ASC]);  // newest-created first
 
         $listedUserIds = array_values(array_unique(array_filter(array_map(
             static function ($contract) {
@@ -74,7 +76,6 @@ class ContratosController extends Controller
             'searchModel' => $searchModel,
             'dataProvider' => $dataProvider,
             'afiliado' => $afiliado,
-            'usersWithMultipleContracts' => $usersWithMultipleContracts,
         ]);
     }
 
@@ -95,7 +96,7 @@ class ContratosController extends Controller
         $dataProvider = $searchModel->search(Yii::$app->request->queryParams);
         $dataProvider->query
             ->andWhere(['user_id' => (int)$afiliado->id])
-            ->orderBy(['fecha_ini' => SORT_DESC, 'id' => SORT_DESC]);
+            ->orderBy(['id' => SORT_ASC]);  // newest-created first
 
         $hasMultipleContracts = Contratos::find()
             ->where(['user_id' => (int)$afiliado->id])
@@ -174,67 +175,98 @@ class ContratosController extends Controller
         $indexRoute = ['index', 'user_id' => $source->user_id];
         $today = date('Y-m-d');
 
-        if (
-            $source->estatus === Contratos::STATUS_ANULADO ||
-            empty($source->fecha_ven) ||
-            $source->fecha_ven >= $today
-        ) {
-            Yii::$app->session->setFlash('warning', 'Solo se pueden renovar contratos vencidos que no estén anulados.');
+        // ── 1. Contract must be in the renewal window (or already expired)
+        if (!$source->isRenewable()) {
+            Yii::$app->session->setFlash(
+                'warning',
+                'Solo se pueden renovar contratos vencidos o dentro de los próximos '
+                    . Contratos::RENEWAL_WINDOW_DAYS . ' días.'
+            );
             return $this->redirect($indexRoute);
         }
 
-        $hasAnotherContract = Contratos::find()
-            ->where(['user_id' => $source->user_id])
-            ->andWhere(['<>', 'id', $source->id])
-            ->exists();
-        if ($hasAnotherContract) {
-            Yii::$app->session->setFlash('warning', 'Este afiliado ya tiene otro contrato registrado.');
+        // ── 2. Must be the affiliate's latest live contract
+        if (!$source->isLatestLiveContract()) {
+            Yii::$app->session->setFlash(
+                'warning',
+                'Solo se puede renovar el contrato más reciente del afiliado. '
+                    . 'Este contrato ya tiene una renovación posterior registrada.'
+            );
             return $this->redirect($indexRoute);
         }
 
+        // ── 3. Affiliate must exist
         $affiliate = $source->user;
         if (!$affiliate) {
             Yii::$app->session->setFlash('error', 'No se encontró el afiliado asociado al contrato.');
             return $this->redirect($indexRoute);
         }
 
+        // ── 4. Compute the true minimum allowed start date.
+        //      Must be the fecha_ven of the affiliate's most recent
+        //      non-annulled contract (which is $source itself, given guard #2).
+        $latestLiveContract = Contratos::find()
+            ->where(['user_id' => $source->user_id])
+            ->andWhere(['!=', 'estatus', Contratos::STATUS_ANULADO])
+            ->andWhere(['IS NOT', 'fecha_ven', null])
+            ->orderBy(['fecha_ven' => SORT_DESC, 'id' => SORT_DESC])
+            ->one();
+
+        $minDate = $latestLiveContract
+            ? $latestLiveContract->fecha_ven
+            : $source->fecha_ven;
+
+        // ── 5. Build the new contract (OUTSIDE the POST branch, so GET has data)
         $model = new Contratos();
         $model->setAttributes([
-            'plan_id' => $source->plan_id,
-            'ente_id' => $source->ente_id,
-            'clinica_id' => $source->clinica_id,
-            'monto' => $source->monto,
+            'plan_id'         => $source->plan_id,
+            'ente_id'         => $source->ente_id,
+            'clinica_id'      => $source->clinica_id,
+            'monto'           => $source->monto,
             'frecuencia_pago' => $source->frecuencia_pago,
-            'sucursal' => $source->sucursal,
-            'moneda' => $source->moneda,
-            'user_id' => $source->user_id,
-            'estatus' => Contratos::STATUS_REGISTRADO,
+            'sucursal'        => $source->sucursal,
+            'moneda'          => $source->moneda,
+            'user_id'         => $source->user_id,
+            'estatus'         => Contratos::STATUS_REGISTRADO,
         ], false);
 
-        $model->fecha_ini = date('Y-m-d');
+        $model->fecha_ini = $source->getRenewalStartDate();
         $model->fecha_ven = (new \DateTimeImmutable($model->fecha_ini))
             ->modify('+1 year')
+            ->modify('-1 day')
             ->format('Y-m-d');
 
+        // ── 6. Handle POST
         if ($model->load(Yii::$app->request->post())) {
             // Keep contract terms from the source record; only the start date is user-editable.
             $model->setAttributes([
-                'plan_id' => $source->plan_id,
-                'ente_id' => $source->ente_id,
-                'clinica_id' => $source->clinica_id,
-                'monto' => $source->monto,
+                'plan_id'         => $source->plan_id,
+                'ente_id'         => $source->ente_id,
+                'clinica_id'      => $source->clinica_id,
+                'monto'           => $source->monto,
                 'frecuencia_pago' => $source->frecuencia_pago,
-                'sucursal' => $source->sucursal,
-                'moneda' => $source->moneda,
-                'user_id' => $source->user_id,
-                'estatus' => Contratos::STATUS_REGISTRADO,
+                'sucursal'        => $source->sucursal,
+                'moneda'          => $source->moneda,
+                'user_id'         => $source->user_id,
+                'estatus'         => Contratos::STATUS_REGISTRADO,
             ], false);
 
+            // Recompute fecha_ven from the submitted fecha_ini
             try {
                 $startDate = new \DateTimeImmutable($model->fecha_ini);
-                $model->fecha_ven = $startDate->modify('+1 year')->format('Y-m-d');
+                $model->fecha_ven = $startDate->modify('+1 year')->modify('-1 day')->format('Y-m-d');
             } catch (\Exception $e) {
                 $model->addError('fecha_ini', 'Ingrese una fecha de inicio válida.');
+            }
+
+            // Server-side guard: reject anything before $minDate
+            if (!$model->hasErrors() && $model->fecha_ini < $minDate) {
+                $model->addError(
+                    'fecha_ini',
+                    'La fecha de inicio no puede ser anterior al '
+                        . Yii::$app->formatter->asDate($minDate, 'php:d/m/Y')
+                        . ' (fecha de vencimiento del contrato más reciente).'
+                );
             }
 
             if (!$model->hasErrors() && $model->save()) {
@@ -265,10 +297,12 @@ class ContratosController extends Controller
             }
         }
 
+        // ── 7. Render (both GET and failed-POST end up here)
         return $this->render('create', [
-            'model' => $model,
-            'isRenewal' => true,
+            'model'          => $model,
+            'isRenewal'      => true,
             'sourceContract' => $source,
+            'minDate'        => $minDate,
         ]);
     }
 
@@ -877,6 +911,100 @@ class ContratosController extends Controller
             'model' => $model,
             'returnToIndexList' => (bool)$return_to_index_list,
         ]);
+    }
+
+    /**
+     * POST-only annulment handler used by the slide-in drawer on
+     * /contratos/index. The form posts to a fixed URL and sends the
+     * contract id in the body — this avoids depending on strict URL rules
+     * for route params and keeps the existing actionAnularForm untouched.
+     *
+     * @return \yii\web\Response
+     */
+    public function actionAnularPost()
+    {
+        if (!Yii::$app->request->isPost) {
+            throw new \yii\web\BadRequestHttpException('POST required.');
+        }
+
+        $contratoId   = (int) Yii::$app->request->post('contrato_id');
+        $returnToList = (bool) Yii::$app->request->post('return_to_index_list', false);
+
+        if ($contratoId <= 0) {
+            Yii::$app->session->setFlash('error', 'No se recibió un contrato válido para anular.');
+            return $this->redirect(['index']);
+        }
+
+        try {
+            $model = $this->findModel($contratoId);
+        } catch (\yii\web\NotFoundHttpException $e) {
+            Yii::$app->session->setFlash('error', 'El contrato solicitado no existe.');
+            return $this->redirect(['index']);
+        }
+
+        // Guard: user_id may be null on legacy rows — always have a safe fallback
+        $userId = $model->user_id ?: 0;
+        $returnRoute = $returnToList && $userId > 0
+            ? ['index-list', 'user_id' => $userId]
+            : ['index', 'user_id' => $userId];
+
+        // Permissions
+        if (
+            !Yii::$app->user->can('superadmin') &&
+            !Yii::$app->user->can('GERENTE-COMERCIALIZACION') &&
+            !Yii::$app->user->can('GERENTE-CLINICA') &&
+            !Yii::$app->user->can('GERENTE-OPERACIONES')
+        ) {
+            Yii::$app->session->setFlash('error', 'No tiene permisos para anular contratos.');
+            return $this->redirect($returnRoute);
+        }
+
+        if ($model->estatus === Contratos::STATUS_ANULADO) {
+            Yii::$app->session->setFlash('error', 'Este contrato ya se encuentra anulado.');
+            return $this->redirect($returnRoute);
+        }
+
+        $motivo = trim((string) Yii::$app->request->post('motivo', ''));
+        if (mb_strlen($motivo) < 10) {
+            Yii::$app->session->setFlash('error', 'El motivo debe tener al menos 10 caracteres.');
+            return $this->redirect($returnRoute);
+        }
+
+        $transaction = Yii::$app->db->beginTransaction();
+        try {
+            $model->estatus        = Contratos::STATUS_ANULADO;
+            $model->anulado_por    = Yii::$app->user->id;
+            $model->anulado_fecha  = date('Y-m-d H:i:s');
+            $model->anulado_motivo = \yii\helpers\Html::encode($motivo);
+
+            if (!$model->save(false)) {
+                throw new \Exception('Error al guardar la anulación del contrato.');
+            }
+
+            \app\models\Cuotas::updateAll(
+                ['estatus' => 'cancelada'],
+                ['contrato_id' => $model->id, 'estatus' => 'pendiente']
+            );
+
+            $this->maybeUnlinkCorporateAffiliate($model);
+            $this->detachCorporateAffiliateWithoutValidContracts($model->user_id);
+
+            $transaction->commit();
+            Yii::$app->session->setFlash(
+                'success',
+                'El contrato #' . $model->id . ' fue anulado exitosamente.'
+            );
+        } catch (\Throwable $e) {
+            $transaction->rollBack();
+            Yii::error('actionAnularPost failed: ' . $e->getMessage(), __METHOD__);
+            Yii::$app->session->setFlash(
+                'error',
+                'Error al anular el contrato: ' . $e->getMessage()
+            );
+        }
+
+        // ALWAYS redirect on POST — never fall through to render.
+        return $this->redirect($returnRoute);
     }
     /**
      * Check if contract has payments

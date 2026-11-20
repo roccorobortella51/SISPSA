@@ -47,14 +47,31 @@ class PagosSearch extends Pagos
      */
     public function search($params)
     {
-        // 1. Asignamos alias 't' a la tabla principal 'pagos'
+        // ------------------------------------------------------------------
+        // IMPORTANT: All joinWith() calls use `false` (no eager-loading) and
+        // explicit 'LEFT JOIN' so that:
+        //   1. Orphaned pagos rows (missing user_datos, etc.) are still shown
+        //   2. Multiple has-many joins don't hide rows via implicit INNER JOIN
+        //   3. Rows that duplicate from has-many joins are collapsed below
+        //      using GROUP BY t.id (see note near the select()).
+        // ------------------------------------------------------------------
         $query = Pagos::find()->alias('t')
-            ->joinWith(['userDatos'])
-            ->joinWith(['userDatos.clinica as userClinica'])
-            ->joinWith(['userDatos.contratos.clinica as contratoClinica'])
-            ->joinWith(['corporativo.clinicas as corpClinicas']);
+            ->joinWith(['userDatos'], false, 'LEFT JOIN')
+            ->joinWith(['userDatos.clinica as userClinica'], false, 'LEFT JOIN')
+            ->joinWith(['userDatos.contratos.clinica as contratoClinica'], false, 'LEFT JOIN')
+            ->joinWith(['corporativo.clinicas as corpClinicas'], false, 'LEFT JOIN');
 
-        // 2. Proyección de columnas
+        // ------------------------------------------------------------------
+        // DEDUPLICATION: The four joins above can multiply each pagos row
+        // into several SQL rows (e.g. a corporate with 3 clinics). GROUP BY
+        // t.id collapses them back to one row per payment. This is
+        // functionally identical to DISTINCT but, unlike DISTINCT, allows
+        // ORDER BY expressions that aren't in the SELECT list — which we
+        // need for the hierarchical ordering further down.
+        // ------------------------------------------------------------------
+        $query->groupBy(['t.id', 'user_datos.id']);
+
+        // 2. Column projection
         $query->select([
             't.id',
             't.fecha_pago',
@@ -163,7 +180,6 @@ class PagosSearch extends Pagos
             switch ($this->tipo_filter) {
                 case 'corporativo':
                     // CORPORATE MASTER PAYMENT
-                    // tipo_pago = 'corporativo' AND corporativo_id IS NOT NULL AND no user_id (master payment)
                     $query->andWhere([
                         't.tipo_pago' => 'corporativo',
                         't.user_id' => null,
@@ -172,7 +188,6 @@ class PagosSearch extends Pagos
 
                 case 'cubierto':
                     // COMPANY COVERED PAYMENT (CUBIERTO POR EMPRESA)
-                    // Company paid for specific employee: corporativo_id IS NOT NULL, user_id IS NOT NULL, tipo_pago != 'corporativo'
                     $query->andWhere([
                         'and',
                         ['not', ['t.corporativo_id' => null]],
@@ -198,30 +213,31 @@ class PagosSearch extends Pagos
                     break;
 
                 default:
-                    // Handle any other values gracefully
                     break;
             }
         }
 
         // ===========================================================================
         // ORDENAMIENTO JERÁRQUICO QUE MANTIENE EL ORDEN CRONOLÓGICO
-        // UPDATED to include COMPANY COVERED payments in correct hierarchy
+        // ---------------------------------------------------------------------------
+        // NOTE: Because the query uses GROUP BY t.id (not DISTINCT), we can use
+        // arbitrary computed expressions here. This ordering groups affiliates
+        // together under their master corporate payment, while respecting the
+        // chronological order of the parent group.
         // ===========================================================================
-
         $query->orderBy(new \yii\db\Expression("
         -- NIVEL 1: Ordenar por la FECHA/HORA del GRUPO PADRE (más importante)
         -- Para pagos corporativos: usar su propio created_at
         -- Para afiliados: usar el created_at de su pago corporativo padre
         -- Para pagos CUBIERTOS POR EMPRESA: usar su propio created_at (son independientes)
-        (
-            SELECT COALESCE(padre.created_at, t.created_at)
-            FROM pagos AS padre
-            WHERE padre.id = COALESCE(t.pago_corporativo_id, t.id)
+        COALESCE(
+            (SELECT MAX(padre.created_at) FROM pagos AS padre WHERE padre.id = t.pago_corporativo_id),
+            t.created_at
         ) DESC,
-        
+
         -- NIVEL 2: Agrupar por 'padre' para mantener juntos los afiliados con su corporación
         COALESCE(t.pago_corporativo_id, t.id) ASC,
-        
+
         -- NIVEL 3: Dentro de cada grupo, prioridad: PAGO CORPORATIVO primero, luego CUBIERTO, luego AFILIADO
         CASE 
             WHEN t.tipo_pago = 'corporativo' AND t.corporativo_id IS NOT NULL AND t.user_id IS NULL THEN 1
@@ -229,10 +245,10 @@ class PagosSearch extends Pagos
             WHEN t.pago_corporativo_id IS NOT NULL THEN 3
             ELSE 4
         END ASC,
-        
+
         -- NIVEL 4: Dentro de cada subgrupo, ordenar por fecha de creación (más reciente primero)
         t.created_at DESC,
-        
+
         -- NIVEL 5: Por ID como último desempate
         t.id DESC
         "));

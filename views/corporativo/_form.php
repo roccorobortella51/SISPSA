@@ -444,7 +444,14 @@ if (!$model->isNewRecord) {
     <div class="row g-3 mb-3">
         <div class="col-md-12">
             <?php
-            $clinicasList = ArrayHelper::map(RmClinica::find()->orderBy('nombre')->all(), 'id', 'nombre');
+            $clinicasList = ArrayHelper::map(
+                RmClinica::find()
+                    ->andWhere(['IS', 'deleted_at', null])
+                    ->orderBy('nombre')
+                    ->all(),
+                'id',
+                'nombre'
+            );
             echo $form->field($model, 'clinicas_ids')->widget(Select2::class, [
                 'data' => $clinicasList,
                 'options' => [
@@ -453,10 +460,18 @@ if (!$model->isNewRecord) {
                     'class' => 'form-control form-control-lg',
                 ],
                 'pluginOptions' => [
-                    'allowClear' => true
+                    'allowClear' => true,
+                    'closeOnSelect' => false,
                 ],
-            ])->label('Clínicas Asociadas');
+                'pluginEvents' => [
+                    'change' => 'function() { $(this).removeClass("is-invalid"); }',
+                ],
+            ])->label('Clínicas Asociadas <span class="text-danger"></span>', ['encode' => false]);
             ?>
+            <small class="form-text text-muted">
+                <i class="fas fa-info-circle"></i>
+                Seleccione al menos una clínica para asociar al corporativo.
+            </small>
         </div>
     </div>
 

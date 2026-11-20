@@ -38,6 +38,7 @@ use app\models\Dependientes;
 use app\models\Receipt;
 use app\models\Agente;
 use yii\web\Response;
+use app\controllers\CorporativoController;
 
 
 /**
@@ -1356,6 +1357,23 @@ class UserDatosController extends Controller
         ];
     }
 
+    private function getAffiliateIndexSearchParams()
+    {
+        $params = $this->request->queryParams;
+        if (!isset($params['UserDatosSearch']) || !is_array($params['UserDatosSearch'])) {
+            $params['UserDatosSearch'] = [];
+        }
+
+        if (
+            !array_key_exists('contrato_estatus', $params['UserDatosSearch'])
+            && empty($params['UserDatosSearch']['critical_filter'])
+        ) {
+            $params['UserDatosSearch']['contrato_estatus'] = 'Activo';
+        }
+
+        return $params;
+    }
+
     /**
      * Lists all UserDatos models.
      *
@@ -1364,7 +1382,7 @@ class UserDatosController extends Controller
     public function actionIndex()
     {
         $searchModel = new UserDatosSearch();
-        $dataProvider = $searchModel->search($this->request->queryParams);
+        $dataProvider = $searchModel->search($this->getAffiliateIndexSearchParams());
         $dataProvider->query->andFilterWhere(['ilike', 'user_datos.role', 'Afiliado']);
 
         return $this->render('index', [
@@ -1376,7 +1394,7 @@ class UserDatosController extends Controller
     public function actionIndexClinicas($clinica_id = "")
     {
         $searchModel = new UserDatosSearch();
-        $dataProvider = $searchModel->search($this->request->queryParams);
+        $dataProvider = $searchModel->search($this->getAffiliateIndexSearchParams());
         $dataProvider->query->andFilterWhere(['=', 'user_datos.clinica_id', $clinica_id]);
         $dataProvider->query->andFilterWhere(['ilike', 'user_datos.role', 'Afiliado']);
 
@@ -2135,6 +2153,55 @@ class UserDatosController extends Controller
                             Yii::error('No se pudo guardar la relación en corporativo_user: '
                                 . json_encode($corporativoUser->getErrors()));
                         }
+
+                        // ══════════════════════════════════════════════════════════
+                        // NEW: RECONCILE THE CORPORATE CONTRACT JUNCTION
+                        // ----------------------------------------------------------
+                        // Persist this affiliate into `contratos_corporativos_afiliados`
+                        // so the corporate contract PDF (and any other consumer of the
+                        // junction) reflects the correct affiliate set immediately.
+                        //
+                        // This is add-only and idempotent. It does NOT touch cuotas,
+                        // does NOT change individual-contract statuses, and does NOT
+                        // re-write existing junction rows. It only fills the gap that
+                        // used to leave newly-created corporate affiliates invisible
+                        // to the PDF generator.
+                        //
+                        // Wrapped in try/catch so a reconciliation failure never
+                        // blocks the affiliate creation itself — the PDF generator
+                        // also reconciles on demand as a safety net.
+                        // ══════════════════════════════════════════════════════════
+                        try {
+                            $corpId = (int) $model->afiliado_corporativo_id;
+                            $groups = \app\components\ContractHelper::buildContractGroupSummaries(
+                                \app\components\ContractHelper::findCorporateContracts($corpId, false)
+                            );
+
+                            $reconciledTotal = 0;
+                            foreach ($groups as $groupSummary) {
+                                $reconciledTotal += \app\components\ContractHelper::reconcileCorporateContractAffiliates(
+                                    $corpId,
+                                    $groupSummary['rows'] ?? []
+                                );
+                            }
+
+                            if ($reconciledTotal > 0) {
+                                Yii::info(
+                                    "actionCreate: reconciled {$reconciledTotal} corporate-contract "
+                                        . "affiliate link(s) for corporate #{$corpId} "
+                                        . "after creating affiliate #{$model->id}.",
+                                    'contrato-corporativo'
+                                );
+                            }
+                        } catch (\Throwable $e) {
+                            // Non-fatal: the PDF generator will self-heal on next render.
+                            Yii::error(
+                                "actionCreate: reconcileCorporateContractAffiliates failed for "
+                                    . "corporate #{$model->afiliado_corporativo_id} after creating "
+                                    . "affiliate #{$model->id}: " . $e->getMessage(),
+                                __METHOD__
+                            );
+                        }
                     } elseif (empty($model->afiliado_corporativo_id)) {
                         CorporativoUser::deleteAll(['user_id' => $model->id]);
                     }
@@ -2176,7 +2243,6 @@ class UserDatosController extends Controller
             'modelContrato' => $modelContrato,
         ]);
     }
-
     /**
      * Updates an existing UserDatos model.
      * If update is successful, the browser will be redirected to the 'view' page.
@@ -2629,6 +2695,57 @@ class UserDatosController extends Controller
                             }
                         }
 
+                        // ══════════════════════════════════════════════════════════
+                        // NEW: RECONCILE THE CORPORATE CONTRACT JUNCTION
+                        // ----------------------------------------------------------
+                        // If this affiliate is (still, or newly) corporate, make
+                        // sure they are linked in `contratos_corporativos_afiliados`
+                        // for every non-annulled corporate contract of their
+                        // corporation. This covers:
+                        //
+                        //   * Affiliate moved from individual → corporate
+                        //   * Corporate affiliate whose plan was changed
+                        //   * Corporate affiliate whose data was edited (plan,
+                        //     vigencia, etc.) after the corporate contract was
+                        //     originally persisted
+                        //
+                        // Add-only, idempotent, does not touch cuotas or statuses.
+                        // Wrapped in try/catch so it can never block the update.
+                        // ══════════════════════════════════════════════════════════
+                        if ($model->user_datos_type_id == 2 && !empty($model->afiliado_corporativo_id)) {
+                            try {
+                                $corpId = (int) $model->afiliado_corporativo_id;
+                                $groups = \app\components\ContractHelper::buildContractGroupSummaries(
+                                    \app\components\ContractHelper::findCorporateContracts($corpId, false)
+                                );
+
+                                $reconciledTotal = 0;
+                                foreach ($groups as $groupSummary) {
+                                    $reconciledTotal += \app\components\ContractHelper::reconcileCorporateContractAffiliates(
+                                        $corpId,
+                                        $groupSummary['rows'] ?? []
+                                    );
+                                }
+
+                                if ($reconciledTotal > 0) {
+                                    Yii::info(
+                                        "actionUpdate: reconciled {$reconciledTotal} corporate-contract "
+                                            . "affiliate link(s) for corporate #{$corpId} "
+                                            . "after updating affiliate #{$model->id}.",
+                                        'contrato-corporativo'
+                                    );
+                                }
+                            } catch (\Throwable $e) {
+                                // Non-fatal: the PDF generator will self-heal on next render.
+                                Yii::error(
+                                    "actionUpdate: reconcileCorporateContractAffiliates failed for "
+                                        . "corporate #{$model->afiliado_corporativo_id} after updating "
+                                        . "affiliate #{$model->id}: " . $e->getMessage(),
+                                    __METHOD__
+                                );
+                            }
+                        }
+
                         Yii::$app->session->setFlash('success', $this->generateSuccessMessage(
                             'Afiliado Actualizado Exitosamente',
                             'El afiliado y su contrato han sido actualizados correctamente.'
@@ -2975,7 +3092,7 @@ class UserDatosController extends Controller
             ->column();
 
         $searchModel = new UserDatosSearch();
-        $dataProvider = $searchModel->search(Yii::$app->request->queryParams);
+        $dataProvider = $searchModel->search($this->getAffiliateIndexSearchParams());
 
         $dataProvider->query->andWhere(['user_datos.asesor_id' => $allAgenteFuerzaIdsForThisAsesor]);
         $dataProvider->query->andWhere(['user_datos.role' => 'afiliado']);
@@ -4732,7 +4849,7 @@ class UserDatosController extends Controller
         $filterCondition[] = ['user_datos.agencia_id' => $agente_id];
 
         $searchModel = new UserDatosSearch();
-        $dataProvider = $searchModel->search(Yii::$app->request->queryParams);
+        $dataProvider = $searchModel->search($this->getAffiliateIndexSearchParams());
 
         $dataProvider->query->andWhere($filterCondition);
         $dataProvider->query->andWhere(['user_datos.role' => 'afiliado']);
@@ -5111,5 +5228,19 @@ class UserDatosController extends Controller
         }
     </style>
     ';
+    }
+    public function actionEstatusDetalle($id)
+    {
+        $model = $this->findModel($id);
+
+        if (Yii::$app->request->isAjax) {
+            return $this->renderAjax('_estatus_detalle', [
+                'model' => $model,
+            ]);
+        }
+
+        return $this->render('_estatus_detalle', [
+            'model' => $model,
+        ]);
     }
 }

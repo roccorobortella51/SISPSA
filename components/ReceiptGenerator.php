@@ -51,24 +51,113 @@ class ReceiptGenerator
 
     private static function generateSingleReceipt($payment, $installment, $contract, $user, $totalCuotas)
     {
-        // ===== CRITICAL: Calculate INDIVIDUAL cuota amount =====
-        // Get the individual cuota amount in USD
-        $cuotaMontoUSD = $installment->monto_usd ?: $installment->monto;
+        // ================================================================
+        // FIELD SEMANTICS (confirmed with the business owner)
+        // ----------------------------------------------------------------
+        // On `pagos`:
+        //   monto_pagado = USD amount  (e.g. 1.00)
+        //   monto_usd    = Bs amount   (e.g. 36.50)   <-- misleading name
+        //   tasa (virtual, not persisted) = Bs per USD
+        //
+        // On `cuotas`:
+        //   monto     = Bs  amount (conventional)
+        //   monto_usd = USD amount (conventional)   <-- verify per row
+        //
+        // Invariant across both tables:
+        //     Bs amount = USD amount × tasa
+        // ================================================================
 
-        // Get the exchange rate from the payment
-        $tasa = $payment->tasa ?? 0;
+        // ================================================================
+        // 1. RESOLVE THE EXCHANGE RATE (Bs per USD)
+        // ----------------------------------------------------------------
+        // Priority:
+        //   a) Derived from the payment itself: Bs / USD
+        //      → most trustworthy because it reflects what was actually paid
+        //   b) $payment->tasa (in-memory, create flow only)
+        //   c) $installment->rate_usd_bs (persisted on the cuota row)
+        //   d) 1.0 fallback + warning
+        // ================================================================
+        $paidUsd = (float) ($payment->monto_pagado ?? 0);   // USD
+        $paidBs  = (float) ($payment->monto_usd    ?? 0);   // Bs
 
-        // Calculate the individual cuota amount in Bs
+        $tasa = 0.0;
+
+        // (a) Derive from stored amounts — Bs / USD
+        if ($paidUsd > 0 && $paidBs > 0) {
+            $tasa = $paidBs / $paidUsd;
+        }
+
+        // (b) Fall back to in-memory tasa (create flow)
+        if ($tasa <= 0 && !empty($payment->tasa)) {
+            $tasa = (float) $payment->tasa;
+        }
+
+        // (c) Fall back to persisted cuota rate
+        if ($tasa <= 0 && $installment->hasAttribute('rate_usd_bs')) {
+            $tasa = (float) $installment->rate_usd_bs;
+        }
+
+        // (d) Last resort
+        if ($tasa <= 0) {
+            Yii::warning(
+                "ReceiptGenerator: no usable exchange rate for payment #{$payment->id}, "
+                    . "cuota #{$installment->id}. Falling back to 1.0",
+                'receipt'
+            );
+            $tasa = 1.0;
+        }
+
+        // ================================================================
+        // 2. RESOLVE THE INDIVIDUAL CUOTA AMOUNT IN USD
+        // ----------------------------------------------------------------
+        // Convention on `cuotas`: monto_usd = USD, monto = Bs.
+        // Guard against inverted data by comparing magnitudes:
+        // if monto_usd > monto, the naming is inverted on this row, so
+        // swap them so we always end up with a USD value in $cuotaMontoUSD.
+        // ================================================================
+        $rawMonto     = (float) ($installment->monto     ?? 0);  // expected Bs
+        $rawMontoUsd  = (float) ($installment->monto_usd ?? 0);  // expected USD
+
+        $cuotaMontoUSD = 0.0;
+
+        if ($rawMontoUsd > 0 && $rawMonto > 0) {
+            if ($rawMontoUsd > $rawMonto) {
+                // Inverted row: the column called monto_usd is holding Bs.
+                // Use the smaller number as the USD amount.
+                $cuotaMontoUSD = $rawMonto;
+                Yii::info(
+                    "ReceiptGenerator: cuota #{$installment->id} has inverted naming "
+                        . "(monto={$rawMonto}, monto_usd={$rawMontoUsd}). "
+                        . "Using monto as the USD amount.",
+                    'receipt'
+                );
+            } else {
+                $cuotaMontoUSD = $rawMontoUsd;
+            }
+        } elseif ($rawMontoUsd > 0) {
+            $cuotaMontoUSD = $rawMontoUsd;
+        } elseif ($rawMonto > 0) {
+            // Only Bs available — convert using the resolved rate.
+            $cuotaMontoUSD = $tasa > 0 ? $rawMonto / $tasa : $rawMonto;
+        }
+
+        // ================================================================
+        // 3. COMPUTE INDIVIDUAL CUOTA AMOUNT IN BS
+        // ================================================================
         $montoBs = $cuotaMontoUSD * $tasa;
 
-        // Total payment amounts (for reference/email only)
-        $montoUSDTotal = $payment->monto_pagado;
-        $montoTotalBs = $payment->monto_usd;
+        // Reference totals (for debug only — header must show INDIVIDUAL cuota)
+        $montoUSDTotal = $paidUsd;
+        $montoTotalBs  = $paidBs;
 
         $tasaFormatted = number_format($tasa, 2, ',', '.');
 
+        // ================================================================
+        // COVERAGE WINDOW
+        // ================================================================
         $coverageStart = $installment->coverage_start ?: $contract->fecha_ini;
-        $coverageEnd = $installment->coverage_end;
+        $coverageEnd   = $installment->coverage_end;
+
         if (!$coverageEnd && $contract->fecha_ini && $installment->numero_cuota) {
             $startDate = new \DateTime($contract->fecha_ini);
             $startDate->modify('+' . $installment->numero_cuota . ' months');
@@ -77,99 +166,125 @@ class ReceiptGenerator
             $coverageEnd = $contract->fecha_ven;
         }
 
-        $planNombre = $contract->plan ? $contract->plan->nombre : 'ORO';
+        // ================================================================
+        // PLAN / BRANCH DATA
+        // ================================================================
+        $planNombre     = $contract->plan ? $contract->plan->nombre : 'ORO';
         $coberturaValor = $contract->plan ? number_format($contract->plan->cobertura, 2) : '20000';
-        $sucursal = $contract->clinica ? $contract->clinica->nombre : 'N/A';
+        $sucursal       = $contract->clinica ? $contract->clinica->nombre : 'N/A';
 
-        $fullName = trim($user->nombres . ' ' . $user->apellidos);
-        $idNumber = ($user->tipo_cedula ?: 'V') . '-' . $user->cedula;
+        // ================================================================
+        // AFFILIATE DATA
+        // ================================================================
+        $fullName       = trim($user->nombres . ' ' . $user->apellidos);
+        $idNumber       = ($user->tipo_cedula ?: 'V') . '-' . $user->cedula;
         $direccionCobro = $user->direccion_cobro ?: ($user->direccion ?: 'N/A');
-        $telefono = $user->telefono ?: 'N/A';
-        $email = $user->email ?: 'N/A';
-        $sexo = $user->sexo ?: 'No especificado';
-        $nacionalidad = $user->nacionalidad ?: 'Venezolana';
-        $estadoCivil = $user->estado_civil ?: 'No especificado';
-        $profesion = $user->profesion ?: 'N/A';
-        $tipoPersona = 'Natural';
+        $telefono       = $user->telefono ?: 'N/A';
+        $email          = $user->email    ?: 'N/A';
+        $sexo           = $user->sexo            ?: 'No especificado';
+        $nacionalidad   = $user->nacionalidad    ?: 'Venezolana';
+        $estadoCivil    = $user->estado_civil    ?: 'No especificado';
+        $profesion      = $user->profesion       ?: 'N/A';
+        $tipoPersona    = 'Natural';
 
-        // ============================================================
-        // CHECK IF CONTRATANTE DIFERENTE IS ENABLED
-        // ============================================================
-
+        // ================================================================
+        // CONTRATANTE — supports "contratante diferente"
+        // ================================================================
         $tieneContratanteDiferente = (bool) $user->tiene_contratante_diferente;
 
-        // Default values (from the user itself)
-        $contratanteNombre = $fullName;
-        $contratanteApellido = '';
-        $contratanteIdNumber = $idNumber;
-        $contratanteNacionalidad = $nacionalidad;
-        $contratanteTipoPersona = $tipoPersona;
-        $contratanteRazonSocial = '-';
+        $contratanteNombre         = $fullName;
+        $contratanteApellido       = '';
+        $contratanteIdNumber       = $idNumber;
+        $contratanteNacionalidad   = $nacionalidad;
+        $contratanteTipoPersona    = $tipoPersona;
+        $contratanteRazonSocial    = '-';
         $contratanteDireccionCobro = $direccionCobro;
-        $contratanteTelefono = $telefono;
-        $contratanteEmail = $email;
+        $contratanteTelefono       = $telefono;
+        $contratanteEmail          = $email;
 
-        // If contratante diferente is true, use the contratante fields
         if ($tieneContratanteDiferente) {
-            $contratanteNombre = !empty($user->nombre_contratante) ? $user->nombre_contratante : $fullName;
-            $contratanteApellido = !empty($user->apellido_contratante) ? $user->apellido_contratante : '';
+            $contratanteNombre = !empty($user->nombre_contratante)
+                ? $user->nombre_contratante
+                : $fullName;
+            $contratanteApellido = !empty($user->apellido_contratante)
+                ? $user->apellido_contratante
+                : '';
             $contratanteIdNumber = $user->tipo_cedula_contratante && $user->cedula_contratante
                 ? $user->tipo_cedula_contratante . '-' . $user->cedula_contratante
                 : $idNumber;
-            $contratanteNacionalidad = $user->nacionalidad_contratante ?: $nacionalidad;
-            $contratanteTipoPersona = 'Natural';
-            $contratanteRazonSocial = $user->razon_social ?: '-';
-            $contratanteDireccionCobro = $user->direccion_cobro_contratante ?: $direccionCobro;
-            $contratanteTelefono = $user->telefono_celular_contratante ?: ($user->telefono_oficina_contratante ?: $telefono);
-            $contratanteEmail = $user->email_contratante ?: $email;
+            $contratanteNacionalidad   = $user->nacionalidad_contratante     ?: $nacionalidad;
+            $contratanteTipoPersona    = 'Natural';
+            $contratanteRazonSocial    = $user->razon_social                  ?: '-';
+            $contratanteDireccionCobro = $user->direccion_cobro_contratante   ?: $direccionCobro;
+            $contratanteTelefono       = $user->telefono_celular_contratante
+                ?: ($user->telefono_oficina_contratante ?: $telefono);
+            $contratanteEmail          = $user->email_contratante             ?: $email;
         }
 
-        // Full contratante name
         $contratanteFullName = trim($contratanteNombre . ' ' . $contratanteApellido);
 
+        // ================================================================
+        // INTERMEDIARIO / ADVISOR
+        // ================================================================
         $intermediarioNombre = 'N/A';
         $intermediarioCodigo = 'N/A';
+
         if ($user && $user->asesor_id) {
             $agenteFuerza = AgenteFuerza::findOne($user->asesor_id);
             if ($agenteFuerza && $agenteFuerza->userDatos) {
-                $asesorUserDatos = $agenteFuerza->userDatos;
+                $asesorUserDatos     = $agenteFuerza->userDatos;
                 $intermediarioNombre = trim($asesorUserDatos->nombres . ' ' . $asesorUserDatos->apellidos);
                 $intermediarioCodigo = $agenteFuerza->id;
             }
         }
 
-        $contratoNumero = $contract->nrocontrato ?: $contract->id;
+        // ================================================================
+        // RECEIPT / CONTRACT IDENTIFIERS
+        // ================================================================
+        $contratoNumero    = $contract->nrocontrato ?: $contract->id;
         $installmentNumber = $installment->numero_cuota ?: '1';
-        $receiptNumber = Receipt::generateReceiptNumber();
+        $receiptNumber     = Receipt::generateReceiptNumber();
 
+        // ================================================================
+        // DATES
+        // ================================================================
         $fechaEmisionContrato = date('d/m/Y', strtotime($contract->created_at));
-        $fechaEmision = date('d/m/Y', strtotime($receipt->issue_date ?? 'now'));
-        $fechaPago = date('d/m/Y', strtotime($payment->fecha_pago));
-        $fechaInicio = $contract ? date('d/m/Y', strtotime($contract->fecha_ini)) : 'N/A';
-        $fechaVencimiento = ($contract && $contract->fecha_ven) ? date('d/m/Y', strtotime($contract->fecha_ven)) : 'Sin fecha';
+        $fechaEmision         = date('d/m/Y', strtotime($receipt->issue_date ?? 'now'));
+        $fechaPago            = date('d/m/Y', strtotime($payment->fecha_pago));
+        $fechaInicio          = $contract ? date('d/m/Y', strtotime($contract->fecha_ini)) : 'N/A';
+        $fechaVencimiento     = ($contract && $contract->fecha_ven)
+            ? date('d/m/Y', strtotime($contract->fecha_ven))
+            : 'Sin fecha';
         $coverageFrom = date('d/m/Y', strtotime($coverageStart));
-        $coverageTo = date('d/m/Y', strtotime($coverageEnd));
+        $coverageTo   = date('d/m/Y', strtotime($coverageEnd));
 
-        // ===== FIX: Use INDIVIDUAL cuota amounts =====
+        // ================================================================
+        // AMOUNT FORMATTING (INDIVIDUAL cuota — header row)
+        // ================================================================
         $montoUSDFormatted = number_format($cuotaMontoUSD, 2, ',', '.');
-        $montoBsFormatted = number_format($montoBs, 2, ',', '.');
+        $montoBsFormatted  = number_format($montoBs,      2, ',', '.');
 
+        // ================================================================
+        // LOGO
+        // ================================================================
         $logoBase64 = '';
-        $logoPath = Yii::getAlias('@webroot') . '/img/sispsalogo.jpg';
+        $logoPath   = Yii::getAlias('@webroot') . '/img/sispsalogo.jpg';
         if (file_exists($logoPath)) {
-            $logoData = file_get_contents($logoPath);
+            $logoData   = file_get_contents($logoPath);
             $logoBase64 = 'data:image/jpeg;base64,' . base64_encode($logoData);
         }
 
-        // Dynamic plan service data (from database)
+        // ================================================================
+        // PLAN SERVICES
+        // ================================================================
         $planServices = [];
         if ($contract && $contract->plan_id) {
             $dbServices = PlanServicios::getServicesForPlan($contract->plan_id, $contract->clinica_id);
             foreach ($dbServices as $svc) {
                 $planServices[] = [
-                    'servicio' => $svc->servicio_nombre,
-                    'espera' => $svc->plazo_espera ?: 'NO APLICA',
-                    'descripcion' => $svc->descripcion ?: 'Servicio incluido en el plan',
+                    'servicio'    => $svc->servicio_nombre,
+                    'espera'      => $svc->plazo_espera ?: 'NO APLICA',
+                    'descripcion' => $svc->descripcion  ?: 'Servicio incluido en el plan',
                 ];
             }
         }
@@ -177,28 +292,39 @@ class ReceiptGenerator
         $exclusionesTexto = $contract->plan && !empty($contract->plan->exclusiones)
             ? $contract->plan->exclusiones
             : '';
+
         $servicesHtml = '';
         foreach ($planServices as $service) {
-            $servicesHtml .= '<tr>
-            <td style="border: 1px solid #000; padding: 6px; vertical-align: top;">' . htmlspecialchars($service['servicio']) . '</td>
-            <td style="border: 1px solid #000; padding: 6px; vertical-align: top; text-align: center;">' . htmlspecialchars($service['espera']) . '</td>
-            <td style="border: 1px solid #000; padding: 6px; vertical-align: top;">' . htmlspecialchars($service['descripcion']) . '</td>
-        </tr>';
+            $servicesHtml .= '<tr>'
+                . '<td style="border: 1px solid #000; padding: 6px; vertical-align: top;">' . htmlspecialchars($service['servicio']) . '</td>'
+                . '<td style="border: 1px solid #000; padding: 6px; vertical-align: top; text-align: center;">' . htmlspecialchars($service['espera']) . '</td>'
+                . '<td style="border: 1px solid #000; padding: 6px; vertical-align: top;">' . htmlspecialchars($service['descripcion']) . '</td>'
+                . '</tr>';
         }
 
-        // Debug: Verify the values
+        // ================================================================
+        // DEBUG LOG
+        // ================================================================
         Yii::info("=== RECEIPT DEBUG ===", 'receipt');
-        Yii::info("Cuota ID: {$installment->id}", 'receipt');
-        Yii::info("Cuota monto_usd: {$installment->monto_usd}", 'receipt');
-        Yii::info("Tasa: {$tasa}", 'receipt');
-        Yii::info("Individual Bs: {$montoBs}", 'receipt');
-        Yii::info("Total Bs (payment): {$montoTotalBs}", 'receipt');
+        Yii::info("Cuota #{$installment->id} numero={$installment->numero_cuota}", 'receipt');
+        Yii::info("  raw monto      = {$rawMonto}", 'receipt');
+        Yii::info("  raw monto_usd  = {$rawMontoUsd}", 'receipt');
+        Yii::info("  rate_usd_bs    = " . ($installment->hasAttribute('rate_usd_bs') ? var_export($installment->rate_usd_bs, true) : 'N/A'), 'receipt');
+        Yii::info("Payment #{$payment->id}", 'receipt');
+        Yii::info("  monto_pagado (USD) = {$paidUsd}", 'receipt');
+        Yii::info("  monto_usd    (Bs)  = {$paidBs}", 'receipt');
+        Yii::info("Resolved tasa          = {$tasa}", 'receipt');
+        Yii::info("Resolved cuota USD     = {$cuotaMontoUSD}", 'receipt');
+        Yii::info("Resolved cuota Bs      = {$montoBs}", 'receipt');
         Yii::info("=====================", 'receipt');
 
+        // ================================================================
+        // RENDER HTML
+        // ================================================================
         $html = self::generateHTML(
             $receiptNumber,                    // 1
             $contratoNumero,                   // 2
-            $montoBsFormatted,                 // 3 - INDIVIDUAL amount in Bs
+            $montoBsFormatted,                 // 3  — INDIVIDUAL amount in Bs (header row)
             $fullName,                         // 4
             $idNumber,                         // 5
             $direccionCobro,                   // 6
@@ -220,8 +346,8 @@ class ReceiptGenerator
             $fechaPago,                        // 22
             $coverageFrom,                     // 23
             $coverageTo,                       // 24
-            $montoUSDFormatted,                // 25 - INDIVIDUAL amount in USD
-            $montoBsFormatted,                 // 26 - INDIVIDUAL amount in Bs (for Datos del Recibo)
+            $montoUSDFormatted,                // 25 — INDIVIDUAL amount in USD
+            $montoBsFormatted,                 // 26 — INDIVIDUAL amount in Bs (Datos del Recibo)
             $tasaFormatted,                    // 27
             $payment->metodo_pago,             // 28
             $payment->numero_referencia_pago,  // 29
@@ -242,27 +368,30 @@ class ReceiptGenerator
             $contratanteEmail                  // 44
         );
 
+        // ================================================================
+        // PERSIST
+        // ================================================================
         $receipt = new Receipt();
-        $receipt->payment_id = $payment->id;
-        $receipt->installment_id = $installment->id;
-        $receipt->contract_id = $contract->id;
-        $receipt->user_id = $payment->user_id;
-        $receipt->receipt_number = $receiptNumber;
-        $receipt->issue_date = date('Y-m-d');
+        $receipt->payment_id          = $payment->id;
+        $receipt->installment_id      = $installment->id;
+        $receipt->contract_id         = $contract->id;
+        $receipt->user_id             = $payment->user_id;
+        $receipt->receipt_number      = $receiptNumber;
+        $receipt->issue_date          = date('Y-m-d');
         $receipt->coverage_start_date = $coverageStart;
-        $receipt->coverage_end_date = $coverageEnd;
-        $receipt->amount = $montoBs;  // INDIVIDUAL cuota amount in Bs
-        $receipt->currency = 'Bs';
-        $receipt->payment_method = self::mapPaymentMethod($payment->metodo_pago);
-        $receipt->reference_number = $payment->numero_referencia_pago;
-        $receipt->payment_place = 'Oficinas SISPSA';
-        $receipt->status = Receipt::STATUS_GENERATED;
-        $receipt->html_content = $html;
+        $receipt->coverage_end_date   = $coverageEnd;
+        $receipt->amount              = $montoBs;   // INDIVIDUAL cuota amount in Bs
+        $receipt->currency            = 'Bs';
+        $receipt->payment_method      = self::mapPaymentMethod($payment->metodo_pago);
+        $receipt->reference_number    = $payment->numero_referencia_pago;
+        $receipt->payment_place       = 'Oficinas SISPSA';
+        $receipt->status              = Receipt::STATUS_GENERATED;
+        $receipt->html_content        = $html;
 
         if ($receipt->save()) {
-            // Email is now sent from PagosController after all receipts are generated
             return $receipt;
         }
+
         return null;
     }
 

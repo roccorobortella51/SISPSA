@@ -227,7 +227,92 @@ class Contratos extends \yii\db\ActiveRecord
             'fecha_ven' => $startDate->modify('+1 year')->modify('-1 day')->format('Y-m-d'),
         ];
     }
+    /**
+     * Number of days the "renewal window" opens before fecha_ven.
+     * During this window the affiliate may pre-generate a new contract
+     * so coverage never lapses.
+     */
+    const RENEWAL_WINDOW_DAYS = 30;
 
+    /**
+     * True when fecha_ven is strictly before today.
+     * A contract expiring *today* is NOT expired (it still has coverage today).
+     */
+    public function isExpired(): bool
+    {
+        if (empty($this->fecha_ven)) {
+            return false;
+        }
+        return $this->fecha_ven < date('Y-m-d');
+    }
+
+    /**
+     * Signed days until fecha_ven.
+     *   > 0  → expires in N days
+     *   = 0  → expires today
+     *   < 0  → expired N days ago
+     * Returns null when there is no fecha_ven (open-ended contract).
+     */
+    public function daysUntilExpiry(): ?int
+    {
+        if (empty($this->fecha_ven)) {
+            return null;
+        }
+
+        $today = new \DateTimeImmutable(date('Y-m-d'));
+        $end   = new \DateTimeImmutable($this->fecha_ven);
+        $diff  = (int) $today->diff($end)->days;
+
+        return $end >= $today ? $diff : -$diff;
+    }
+
+    /**
+     * True when the contract is eligible to be renewed right now:
+     *   - not annulled
+     *   - has a fecha_ven
+     *   - is either already expired, OR inside the renewal window
+     *
+     * This is the SINGLE SOURCE OF TRUTH for "can I renew?".
+     * Used by the UI (to show/hide the button) and by the controller
+     * (to reject out-of-window requests).
+     */
+    public function isRenewable(): bool
+    {
+        if ($this->estatus === self::STATUS_ANULADO || empty($this->fecha_ven)) {
+            return false;
+        }
+
+        $days = $this->daysUntilExpiry();
+
+        if ($days === null) {
+            return false;
+        }
+
+        // Expired (any amount of time ago) OR within the window (0..N days left).
+        return $days < 0 || $days <= self::RENEWAL_WINDOW_DAYS;
+    }
+
+    /**
+     * The fecha_ini the *next* contract should use if renewed today.
+     *   - Expired contract      → start today (restore coverage now)
+     *   - In-window contract    → start day after current fecha_ven (no gap, no overlap)
+     *
+     * Returns null when the contract is not renewable.
+     */
+    public function getRenewalStartDate(): ?string
+    {
+        if (!$this->isRenewable()) {
+            return null;
+        }
+
+        if ($this->isExpired()) {
+            return date('Y-m-d');
+        }
+
+        return (new \DateTimeImmutable($this->fecha_ven))
+            ->modify('+1 day')
+            ->format('Y-m-d');
+    }
     /**
      * Resolve a contract's status from its coverage dates.
      *
@@ -487,5 +572,97 @@ class Contratos extends \yii\db\ActiveRecord
             ->andWhere(['!=', 'estatus', self::STATUS_ANULADO])
             ->orderBy(['fecha_ini' => SORT_DESC])
             ->all();
+    }
+    /**
+     * True when this affiliate (user_id) owns more than one contract,
+     * regardless of status. Used to gate the renewal button so it
+     * matches the backend rule in ContratosController::actionRenew().
+     *
+     * Cached per-request per-user to avoid N+1 on the index page.
+     */
+    public function affiliateHasMultipleContracts(): bool
+    {
+        static $cache = [];
+
+        $uid = (int) $this->user_id;
+        if ($uid <= 0) {
+            return false;
+        }
+
+        if (!array_key_exists($uid, $cache)) {
+            $cache[$uid] = self::find()
+                ->where(['user_id' => $uid])
+                ->count() > 1;
+        }
+
+        return $cache[$uid];
+    }
+    /**
+     * If this affiliate has a newer, non-annulled contract whose coverage
+     * window covers "today" (or starts in the future), return it.
+     * Otherwise return null.
+     *
+     * "Newer" means a strictly greater id (contracts are created
+     * sequentially, so a later id = a later renewal period).
+     *
+     * Used by the card strip so an expired contract that has already been
+     * renewed shows a "Renovado" message instead of a stale warning.
+     *
+     * @return Contratos|null
+     */
+    public function getActiveReplacementContract(): ?self
+    {
+        $uid = (int) $this->user_id;
+        if ($uid <= 0) {
+            return null;
+        }
+
+        $today = date('Y-m-d');
+
+        return self::find()
+            ->where(['user_id' => $uid])
+            ->andWhere(['>', 'id', (int) $this->id])          // newer than me
+            ->andWhere(['!=', 'estatus', self::STATUS_ANULADO])
+            ->andWhere([                                       // coverage reaches today…
+                'or',
+                ['>=', 'fecha_ven', $today],
+                ['fecha_ven' => null],
+            ])
+            ->andWhere(['<=', 'fecha_ini', $today])            // …and has already started
+            ->orderBy(['id' => SORT_ASC])                      // the earliest newer one wins
+            ->one();
+    }
+    /**
+     * True when this contract is the most recent non-annulled contract
+     * for the same affiliate (highest fecha_ven, tiebreaker = highest id).
+     *
+     * Used by the view to gate the "Generar Nuevo Contrato" button, so
+     * that old/historical contracts never show the button — only the
+     * current "last live" contract does.
+     *
+     * Cached per-request per-user, same pattern as
+     * affiliateHasMultipleContracts().
+     */
+    public function isLatestLiveContract(): bool
+    {
+        static $cache = [];
+
+        $uid = (int) $this->user_id;
+        if ($uid <= 0) {
+            return false;
+        }
+
+        if (!array_key_exists($uid, $cache)) {
+            $latest = self::find()
+                ->where(['user_id' => $uid])
+                ->andWhere(['!=', 'estatus', self::STATUS_ANULADO])
+                ->andWhere(['IS NOT', 'fecha_ven', null])
+                ->orderBy(['fecha_ven' => SORT_DESC, 'id' => SORT_DESC])
+                ->one();
+
+            $cache[$uid] = $latest ? (int) $latest->id : null;
+        }
+
+        return $cache[$uid] === (int) $this->id;
     }
 }

@@ -3,6 +3,7 @@
 use yii\helpers\Html;
 use yii\helpers\Url;
 use app\models\Cuotas;
+use app\models\Contratos;
 
 // Register jQuery and Bootstrap 4 assets
 \yii\web\JqueryAsset::register($this);
@@ -120,6 +121,10 @@ $dataProvider = isset($dataProvider) ? $dataProvider : (isset($contratosDataProv
 
         <?php foreach ($dataProvider->getModels() as $index => $model): ?>
             <?php
+            // Calculate chronological order number (1 to N)
+            $rowOffset = $dataProvider->pagination ? $dataProvider->pagination->getOffset() : 0;
+            $rowNumber = $rowOffset + $index + 1;
+
             $pagosDelContrato = $model->getPagosDelContrato()->orderBy(['fecha_pago' => SORT_ASC])->all();
             $totalPagado = 0;
             $totalPagos = count($pagosDelContrato);
@@ -184,11 +189,38 @@ $dataProvider = isset($dataProvider) ? $dataProvider : (isset($contratosDataProv
                 ->count();
             ?>
 
+            <?php
+            // ================================================================
+            // RENEWAL / STATE COMPUTATION
+            // ================================================================
+            $daysLeftCard = $model->daysUntilExpiry();
+            $isAnnuledCard = $model->estatus === Contratos::STATUS_ANULADO;
+
+            // Replacement = a newer contract for the same affiliate whose
+            // coverage has already started and is not annulled.
+            $replacement = $isAnnuledCard ? null : $model->getActiveReplacementContract();
+
+            // Strips: only when NOT annulled and there is no active replacement.
+            $showWindowStrip = !$isAnnuledCard
+                && $replacement === null
+                && $daysLeftCard !== null
+                && $daysLeftCard >= 0
+                && $daysLeftCard <= Contratos::RENEWAL_WINDOW_DAYS;
+
+            $showExpiredStrip = !$isAnnuledCard
+                && $replacement === null
+                && $daysLeftCard !== null
+                && $daysLeftCard < 0;
+
+            $showRenewedStrip = $replacement !== null;
+
+            // NEUTRAL BORDER COLOR
+            $borderColor = '#0078d4'; // Microsoft Blue for everyone
+            ?>
             <!-- Contract Card -->
-            <div class="card contract-card mb-3 shadow-sm border-0" style="border-radius: 10px; overflow: hidden; transition: all 0.3s ease; border-left: 4px solid <?= $model->estatus === 'Activo' ? '#28a745' : ($model->estatus === 'Anulado' ? '#dc3545' : '#0078d4') ?>;">
-                <div class="card-header bg-gradient-primary text-white py-1 px-3"
-                    style="cursor: pointer; border-bottom: 0; background: linear-gradient(135deg, <?= $model->estatus === 'Activo' ? '#28a745' : ($model->estatus === 'Anulado' ? '#dc3545' : '#0078d4') ?> 0%, <?= $model->estatus === 'Activo' ? '#1e7e34' : ($model->estatus === 'Anulado' ? '#b02a37' : '#005a9e') ?> 100%) !important;"
-                    data-toggle="collapse"
+            <div class="card contract-card mb-3 shadow-sm border-0" style="border-radius: 10px; overflow: hidden; transition: all 0.3s ease; border-left: 4px solid #0078d4;">
+                <div class="card-header bg-primary text-white py-1 px-3"
+                    style="cursor: pointer; border-bottom: 0;" data-toggle="collapse"
                     data-target="#contractDetails<?= $model->id ?>"
                     aria-expanded="false"
                     aria-controls="contractDetails<?= $model->id ?>"
@@ -207,8 +239,11 @@ $dataProvider = isset($dataProvider) ? $dataProvider : (isset($contratosDataProv
                                     <div>
                                         <div class="text-white-80 small font-weight-medium" style="opacity: 0.7; font-size: 8px; text-transform: uppercase; letter-spacing: 0.5px;">Contrato</div>
                                         <h6 class="mb-0 font-weight-bold text-white" style="font-size: 20px; letter-spacing: 0.3px; line-height: 1.2;">
-                                            #<?= $model->id ?>
+                                            #<?= $rowNumber ?>
                                         </h6>
+                                        <div class="text-white-50 small" style="font-size: 11px; opacity: 0.8;">
+                                            ID: <?= $model->id ?>
+                                        </div>
                                     </div>
                                 </div>
 
@@ -320,6 +355,56 @@ $dataProvider = isset($dataProvider) ? $dataProvider : (isset($contratosDataProv
                         </div>
                     </div>
                 </div>
+
+                <?php
+                // ================================================================
+                // EXPIRY / RENEWAL STRIP — rendered BETWEEN the card header and
+                // the collapsible body, so it is visible even when collapsed.
+                // Three states: renewed (green), window (amber), expired (red).
+                // ================================================================
+                ?>
+                <?php if ($showRenewedStrip): ?>
+                    <div class="d-flex align-items-center px-3 py-2"
+                        style="background:#e8f5e9; border-left:4px solid #2e7d32; border-top:1px solid rgba(0,0,0,0.05);">
+                        <i class="fas fa-check-circle mr-2" style="color:#2e7d32; font-size:15px;"></i>
+                        <div style="font-size:12px; color:#1b5e20; line-height:1.4;">
+                            <strong>Este contrato fue renovado.</strong>
+                            La cobertura activa está en el contrato
+                            <a href="<?= Url::to(['view', 'id' => $replacement->id]) ?>"
+                                style="color:#1b5e20; font-weight:700; text-decoration:underline;">
+                                #<?= (int)$replacement->id ?>
+                            </a>
+                            <?php if ($replacement->nrocontrato): ?>
+                                (<?= Html::encode($replacement->nrocontrato) ?>)
+                            <?php endif; ?>
+                            — vigente del
+                            <strong><?= Yii::$app->formatter->asDate($replacement->fecha_ini, 'php:d/m/Y') ?></strong>
+                            al
+                            <strong><?= $replacement->fecha_ven ? Yii::$app->formatter->asDate($replacement->fecha_ven, 'php:d/m/Y') : 'indefinido' ?></strong>.
+                        </div>
+                    </div>
+                <?php elseif ($showWindowStrip): ?>
+                    <div class="d-flex align-items-center px-3 py-2"
+                        style="background:#fff8e1; border-left:4px solid #ffb900; border-top:1px solid rgba(0,0,0,0.05);">
+                        <i class="fas fa-hourglass-half mr-2" style="color:#e0a800; font-size:15px;"></i>
+                        <div style="font-size:12px; color:#5d4037; line-height:1.4;">
+                            <strong>Este contrato vence en <?= (int)$daysLeftCard ?> día<?= $daysLeftCard === 1 ? '' : 's' ?>.</strong>
+                            Puede generar un nuevo contrato ahora por adelantado —
+                            la nueva cobertura comenzará el
+                            <strong><?= Yii::$app->formatter->asDate($model->getRenewalStartDate(), 'php:d/m/Y') ?></strong>,
+                            sin interrupción.
+                        </div>
+                    </div>
+                <?php elseif ($showExpiredStrip): ?>
+                    <div class="d-flex align-items-center px-3 py-2"
+                        style="background:#ffebee; border-left:4px solid #d32f2f; border-top:1px solid rgba(0,0,0,0.05);">
+                        <i class="fas fa-exclamation-circle mr-2" style="color:#c62828; font-size:15px;"></i>
+                        <div style="font-size:12px; color:#b71c1c; line-height:1.4;">
+                            <strong>Este contrato está vencido hace <?= (int)abs($daysLeftCard) ?> día<?= abs($daysLeftCard) === 1 ? '' : 's' ?>.</strong>
+                            Genere un nuevo contrato para restablecer la cobertura.
+                        </div>
+                    </div>
+                <?php endif; ?>
 
                 <!-- Contract Details (Collapsible) -->
                 <div id="contractDetails<?= $model->id ?>" class="collapse">
@@ -831,45 +916,43 @@ $dataProvider = isset($dataProvider) ? $dataProvider : (isset($contratosDataProv
                                                                                 ]
                                                                             ) ?>
                                                                         <?php else: ?>
-                                                                            <div class="btn-group" style="display: inline-flex;">
-                                                                                <?= Html::a(
-                                                                                    '<i class="fas fa-receipt" style="font-size: 18px; color: #1e7e34;"></i>',
-                                                                                    '#',
-                                                                                    [
-                                                                                        'title' => 'Ver/Imprimir Recibos (' . count($receipts) . ')',
-                                                                                        'data-toggle' => 'dropdown',
-                                                                                        'class' => 'action-icon dropdown-toggle',
-                                                                                        'style' => 'display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: 4px; text-decoration: none; transition: all 0.2s ease; background-color: rgba(30, 126, 52, 0.08);',
-                                                                                        'aria-haspopup' => 'true',
-                                                                                        'aria-expanded' => 'false'
-                                                                                    ]
-                                                                                ) ?>
-                                                                                <div class="dropdown-menu dropdown-menu-right" style="min-width: 180px; padding: 4px 0;">
-                                                                                    <div class="dropdown-header" style="font-weight: 600; color: #0078d4; font-size: 11px; padding: 6px 12px;">
-                                                                                        <i class="fas fa-receipt mr-1"></i> Recibos (<?= count($receipts) ?>)
-                                                                                    </div>
-                                                                                    <div class="dropdown-divider" style="margin: 2px 0;"></div>
-                                                                                    <?= Html::a(
-                                                                                        '<i class="fas fa-print mr-2"></i> Imprimir todos',
-                                                                                        Url::to(['receipts/print-all', 'paymentId' => $pago->id, 'auto_print' => 1]),
-                                                                                        ['class' => 'dropdown-item', 'target' => '_blank', 'style' => 'font-size: 12px; padding: 4px 12px;']
-                                                                                    ) ?>
-                                                                                    <div class="dropdown-divider" style="margin: 2px 0;"></div>
-                                                                                    <?php foreach ($receipts as $receipt): ?>
-                                                                                        <?= Html::a(
-                                                                                            '<i class="fas fa-file-pdf mr-2 text-danger"></i> ' . $receipt->receipt_number,
-                                                                                            Url::to(['receipts/print', 'id' => $receipt->id, 'auto_print' => 1]),
-                                                                                            ['class' => 'dropdown-item', 'target' => '_blank', 'style' => 'font-size: 12px; padding: 4px 12px;']
-                                                                                        ) ?>
-                                                                                    <?php endforeach; ?>
-                                                                                    <div class="dropdown-divider" style="margin: 2px 0;"></div>
-                                                                                    <?= Html::a(
-                                                                                        '<i class="fas fa-list mr-2"></i> Ver todos',
-                                                                                        Url::to(['pagos/view-receipts', 'payment_id' => $pago->id]),
-                                                                                        ['class' => 'dropdown-item', 'target' => '_blank', 'style' => 'font-size: 12px; padding: 4px 12px;']
-                                                                                    ) ?>
-                                                                                </div>
-                                                                            </div>
+                                                                            <?php
+                                                                            // Build a compact JSON payload for the receipts drawer.
+                                                                            // The drawer renders each receipt as its own row, so we
+                                                                            // never hit the BS4 dropdown-inside-overflow:auto clipping
+                                                                            // bug that occurs with 12+ receipts.
+                                                                            $receiptsPayload = [];
+                                                                            foreach ($receipts as $receipt) {
+                                                                                $receiptsPayload[] = [
+                                                                                    'number'   => $receipt->receipt_number,
+                                                                                    'date'     => !empty($receipt->created_at)
+                                                                                        ? Yii::$app->formatter->asDate($receipt->created_at, 'php:d/m/Y')
+                                                                                        : '',
+                                                                                    'printUrl' => Url::to([
+                                                                                        'receipts/print',
+                                                                                        'id' => $receipt->id,
+                                                                                        'auto_print' => 1,
+                                                                                    ]),
+                                                                                ];
+                                                                            }
+                                                                            ?>
+                                                                            <?= Html::a(
+                                                                                '<i class="fas fa-receipt" style="font-size: 18px; color: #1e7e34;"></i>',
+                                                                                '#',
+                                                                                [
+                                                                                    'title' => 'Ver/Imprimir Recibos (' . count($receipts) . ')',
+                                                                                    'data-toggle' => 'tooltip',
+                                                                                    'class' => 'action-icon btn-receipts-drawer',
+                                                                                    'data-payment-id' => $pago->id,
+                                                                                    'data-receipts' => json_encode($receiptsPayload),
+                                                                                    'data-print-all-url' => Url::to([
+                                                                                        'receipts/print-all',
+                                                                                        'paymentId' => $pago->id,
+                                                                                        'auto_print' => 1,
+                                                                                    ]),
+                                                                                    'style' => 'display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: 4px; text-decoration: none; transition: all 0.2s ease; background-color: rgba(30, 126, 52, 0.08);'
+                                                                                ]
+                                                                            ) ?>
                                                                         <?php endif; ?>
                                                                     <?php else: ?>
                                                                         <div class="btn-group" style="display: inline-flex;">
@@ -1068,9 +1151,9 @@ $dataProvider = isset($dataProvider) ? $dataProvider : (isset($contratosDataProv
                                         ]
                                     ) ?>
                                     <?php if (
-                                        $model->fecha_ven &&
-                                        $model->fecha_ven < date('Y-m-d') &&
-                                        empty($usersWithMultipleContracts[(int)$model->user_id])
+                                        $model->isRenewable()
+                                        && $replacement === null
+                                        && $model->isLatestLiveContract()
                                     ): ?>
                                         <?= Html::a(
                                             '<i class="fas fa-sync-alt mr-1" style="font-size: 10px;"></i> Generar Nuevo Contrato',
@@ -1181,881 +1264,688 @@ $dataProvider = isset($dataProvider) ? $dataProvider : (isset($contratosDataProv
     <?php endif; ?>
 </div>
 
-<!-- ============================================================ -->
-<!-- SHARED ANULAR MODAL — PROFESSIONAL LAYOUT -->
-<!-- ============================================================ -->
-<div class="modal anular-modal" id="anularModalShared" tabindex="-1" role="dialog" aria-labelledby="anularModalSharedLabel" aria-hidden="true">
-    <div class="modal-dialog modal-lg modal-dialog-centered" role="document">
-        <div class="modal-content">
-
-            <!-- Header -->
-            <div class="modal-header anular-modal-header">
-                <div class="d-flex align-items-center">
-                    <div class="anular-header-icon">
-                        <i class="fas fa-ban"></i>
-                    </div>
-                    <div class="ml-3">
-                        <h5 class="modal-title mb-0" id="anularModalSharedLabel">
-                            Anular Contrato <span class="anular-header-id">#<span id="anular-modal-id">-</span></span>
-                        </h5>
-                    </div>
-                </div>
-                <button type="button" class="close text-white" data-dismiss="modal" aria-label="Close">
-                    <span aria-hidden="true">&times;</span>
-                </button>
-            </div>
-
-            <?= Html::beginForm(['contratos/anular'], 'post', [
-                'id' => 'anular-shared-form',
-                'class' => 'anular-form',
-                'data-base-action' => Url::to(['contratos/anular']),
-            ]) ?>
-
-            <input type="hidden" name="id" id="anular-modal-contrato-id" value="">
-
-            <div class="modal-body anular-modal-body">
-
-                <!-- Unified warning banner -->
-                <div id="anular-warning-banner" class="anular-warning-banner">
-                    <i id="anular-warning-icon" class="fas fa-exclamation-triangle anular-warning-icon"></i>
-                    <div>
-                        <strong id="anular-warning-title">¡Atención!</strong>
-                        <span id="anular-warning-message">
-                            Está a punto de anular este contrato. Esta acción no se puede deshacer.
-                        </span>
-                        <span id="anular-warning-extra" style="display: none;">
-                            Además, este contrato tiene <strong><span id="anular-pending-count">0</span></strong>
-                            cuota(s) pendiente(s) de pago que quedarán sin efecto al confirmar la anulación.
-                        </span>
-                    </div>
-                </div>
-
-                <!-- Contract summary -->
-                <div class="anular-section">
-                    <div class="anular-section-header">
-                        <i class="fas fa-file-alt"></i>
-                        <span>Resumen del Contrato</span>
-                    </div>
-                    <div class="anular-summary-grid">
-                        <div class="anular-summary-item">
-                            <span class="anular-summary-label">Contrato ID</span>
-                            <span class="anular-summary-value" id="anular-summary-id">-</span>
-                        </div>
-                        <div class="anular-summary-item">
-                            <span class="anular-summary-label">N° Contrato</span>
-                            <span class="anular-summary-value" id="anular-summary-nro">-</span>
-                        </div>
-                        <div class="anular-summary-item">
-                            <span class="anular-summary-label">Plan</span>
-                            <span class="anular-summary-value" id="anular-summary-plan">-</span>
-                        </div>
-                        <div class="anular-summary-item">
-                            <span class="anular-summary-label">Clínica</span>
-                            <span class="anular-summary-value" id="anular-summary-clinica">-</span>
-                        </div>
-                        <div class="anular-summary-item">
-                            <span class="anular-summary-label">Fecha Inicio</span>
-                            <span class="anular-summary-value" id="anular-summary-fecha-ini">-</span>
-                        </div>
-                        <div class="anular-summary-item">
-                            <span class="anular-summary-label">Fecha Vencimiento</span>
-                            <span class="anular-summary-value" id="anular-summary-fecha-ven">-</span>
-                        </div>
-                        <div class="anular-summary-item">
-                            <span class="anular-summary-label">Monto</span>
-                            <span class="anular-summary-value anular-summary-amount" id="anular-summary-monto">-</span>
-                        </div>
-                        <div class="anular-summary-item">
-                            <span class="anular-summary-label">Estatus Actual</span>
-                            <span class="anular-summary-value" id="anular-summary-estatus">-</span>
-                        </div>
-                    </div>
-                </div>
-
-                <!-- Reason -->
-                <div class="anular-section">
-                    <div class="anular-section-header">
-                        <i class="fas fa-comment-alt"></i>
-                        <span>Motivo de la Anulación <span class="text-danger">*</span></span>
-                    </div>
-                    <textarea name="anulado_motivo"
-                        id="anulado_motivo_shared"
-                        class="form-control anular-textarea"
-                        rows="4"
-                        required
-                        maxlength="500"
-                        placeholder="Describa la razón por la cual se anula este contrato. Este motivo será visible en el historial del contrato."></textarea>
-                    <div class="anular-helper-row">
-                        <small class="text-muted">
-                            <i class="fas fa-info-circle mr-1"></i>
-                            Mínimo 10 caracteres. Este motivo quedará registrado permanentemente.
-                        </small>
-                        <small class="text-muted">
-                            <span id="anular-charcount">0</span>/500
-                        </small>
-                    </div>
-                </div>
-
-                <!-- Confirmation -->
-                <div class="anular-confirm-box">
-                    <label class="anular-confirm-label" for="confirm_shared">
-                        <input type="checkbox" id="confirm_shared" required>
-                        <span class="anular-confirm-checkbox"></span>
-                        <span class="anular-confirm-text">
-                            Confirmo que deseo <strong>ANULAR</strong> este contrato y entiendo que esta acción es irreversible.
-                        </span>
-                    </label>
-                </div>
-
-            </div>
-
-            <div class="modal-footer anular-modal-footer">
-                <button type="button" class="btn btn-light anular-btn-cancel" data-dismiss="modal">
-                    <i class="fas fa-times mr-1"></i> Cancelar
-                </button>
-                <button type="submit" class="btn anular-btn-confirm" id="submit-anular-shared">
-                    <i class="fas fa-ban mr-1"></i> Sí, Anular Contrato
-                </button>
-            </div>
-
-            <?= Html::endForm() ?>
-        </div>
-    </div>
-</div>
-
-<!-- ============================================================ -->
-<!-- CSS -->
-<!-- ============================================================ -->
 <?php
+// ============================================================
+// ANULAR CONTRACT — OFF-CANVAS DRAWER (Fluent-style)
+// ============================================================
+?>
+
+<!-- Backdrop -->
+<div id="anularDrawerBackdrop"
+    class="anular-drawer-backdrop"
+    aria-hidden="true"
+    tabindex="-1"></div>
+
+<!-- Drawer -->
+<aside id="anularDrawer"
+    class="anular-drawer"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="anularDrawerTitle"
+    aria-hidden="true">
+
+    <header class="anular-drawer__header">
+        <div class="d-flex align-items-center">
+            <div class="anular-drawer__icon">
+                <i class="fas fa-ban" aria-hidden="true"></i>
+            </div>
+            <div class="ml-2">
+                <h5 id="anularDrawerTitle" class="mb-0 font-weight-bold">Anular Contrato</h5>
+                <small class="text-white-50">Esta acción es irreversible</small>
+            </div>
+        </div>
+        <button type="button"
+            class="btn btn-sm anular-drawer__close"
+            data-dismiss="anular"
+            aria-label="Cerrar panel">
+            <i class="fas fa-times" aria-hidden="true"></i>
+        </button>
+    </header>
+
+    <form id="anularForm"
+        method="post"
+        action="<?= Url::to(['contratos/anular-post']) ?>"
+        class="anular-drawer__body">
+
+        <?= Html::hiddenInput(Yii::$app->request->csrfParam, Yii::$app->request->csrfToken) ?>
+        <?= Html::hiddenInput('contrato_id', '', ['id' => 'anularContratoId']) ?>
+        <?= Html::hiddenInput('return_to_index_list', '0') ?>
+
+        <!-- Contract summary -->
+        <div class="anular-summary">
+            <div class="anular-summary__row">
+                <span class="anular-summary__label">N° Contrato</span>
+                <span class="anular-summary__value" id="anularNro">—</span>
+            </div>
+            <div class="anular-summary__row">
+                <span class="anular-summary__label">Plan</span>
+                <span class="anular-summary__value" id="anularPlan">—</span>
+            </div>
+            <div class="anular-summary__row">
+                <span class="anular-summary__label">Clínica</span>
+                <span class="anular-summary__value" id="anularClinica">—</span>
+            </div>
+            <div class="anular-summary__row">
+                <span class="anular-summary__label">Vigencia</span>
+                <span class="anular-summary__value" id="anularVigencia">—</span>
+            </div>
+            <div class="anular-summary__row">
+                <span class="anular-summary__label">Monto</span>
+                <span class="anular-summary__value" id="anularMonto">—</span>
+            </div>
+            <div class="anular-summary__row">
+                <span class="anular-summary__label">Cuotas pendientes</span>
+                <span class="anular-summary__value">
+                    <span class="badge badge-warning" id="anularPendingCuotas">0</span>
+                </span>
+            </div>
+        </div>
+
+        <!-- Reason -->
+        <div class="form-group mt-3">
+            <label for="anularMotivo" class="font-weight-bold">
+                Motivo de la anulación <span class="text-danger">*</span>
+            </label>
+            <textarea id="anularMotivo"
+                name="motivo"
+                class="form-control"
+                rows="4"
+                maxlength="500"
+                placeholder="Describa el motivo por el cual se anula este contrato (mínimo 10 caracteres)…"
+                required></textarea>
+            <small class="form-text text-muted">
+                <i class="fas fa-info-circle mr-1"></i>
+                Esta información quedará registrada en el historial del contrato.
+            </small>
+            <div class="invalid-feedback" id="anularMotivoError" style="display:none;"></div>
+        </div>
+
+        <!-- Warning banner -->
+        <div class="alert alert-danger d-flex align-items-start mt-3 mb-0" role="alert">
+            <i class="fas fa-exclamation-triangle mr-2 mt-1" aria-hidden="true"></i>
+            <div style="font-size: 13px; line-height: 1.4;">
+                <strong>Al confirmar:</strong>
+                <ul class="mb-0 pl-3 mt-1">
+                    <li>El contrato pasará a estatus <strong>Anulado</strong>.</li>
+                    <li>Las cuotas pendientes serán marcadas como <strong>canceladas</strong>.</li>
+                    <li>El afiliado perderá la cobertura médica de inmediato.</li>
+                    <li>La acción no puede revertirse.</li>
+                </ul>
+            </div>
+        </div>
+
+        <!-- Footer actions -->
+        <footer class="anular-drawer__footer">
+            <button type="button"
+                class="btn btn-secondary"
+                data-dismiss="anular">
+                <i class="fas fa-times mr-1"></i> Cancelar
+            </button>
+            <button type="submit"
+                class="btn btn-danger"
+                id="anularConfirmBtn">
+                <i class="fas fa-ban mr-1"></i> Confirmar Anulación
+            </button>
+        </footer>
+    </form>
+</aside>
+
+<?php
+// ============================================================
+// RECEIPTS DRAWER — OFF-CANVAS (Fluent-style)
+// Solves the BS4 dropdown-inside-overflow:auto clipping bug
+// that occurs when a payment has many receipts (12+).
+// ============================================================
+?>
+
+<!-- Backdrop -->
+<div id="receiptsDrawerBackdrop"
+    class="receipts-drawer-backdrop"
+    aria-hidden="true"
+    tabindex="-1"></div>
+
+<!-- Drawer -->
+<aside id="receiptsDrawer"
+    class="receipts-drawer"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="receiptsDrawerTitle"
+    aria-hidden="true">
+
+    <header class="receipts-drawer__header">
+        <div class="d-flex align-items-center">
+            <div class="receipts-drawer__icon">
+                <i class="fas fa-receipt" aria-hidden="true"></i>
+            </div>
+            <div class="ml-2">
+                <h5 id="receiptsDrawerTitle" class="mb-0 font-weight-bold">Recibos del Pago</h5>
+                <small class="text-white-50" id="receiptsDrawerSubtitle">—</small>
+            </div>
+        </div>
+        <button type="button"
+            class="btn btn-sm receipts-drawer__close"
+            data-dismiss="receipts"
+            aria-label="Cerrar panel">
+            <i class="fas fa-times" aria-hidden="true"></i>
+        </button>
+    </header>
+
+    <div class="receipts-drawer__body">
+        <div id="receiptsDrawerList" class="receipts-list"></div>
+    </div>
+
+    <footer class="receipts-drawer__footer">
+        <a href="#"
+            id="receiptsPrintAllBtn"
+            target="_blank"
+            class="btn btn-primary btn-sm">
+            <i class="fas fa-print mr-1"></i> Imprimir todos
+        </a>
+        <button type="button"
+            class="btn btn-secondary btn-sm"
+            data-dismiss="receipts">
+            <i class="fas fa-times mr-1"></i> Cerrar
+        </button>
+    </footer>
+</aside>
+
+<?php
+// ============================================================
+// ANULAR CONTRACT — DRAWER STYLES
+// ============================================================
 $this->registerCss(
     <<<CSS
-    /* ===== Microsoft Fluent Design System tokens ===== */
-    :root {
-        --ms-blue: #0078d4;
-        --ms-blue-dark: #005a9e;
-        --ms-gray-100: #f3f2f1;
-        --ms-gray-200: #e1dfdd;
-        --ms-gray-300: #c8c6c4;
-        --ms-red: #d13438;
-        --ms-green: #107c10;
-        --ms-yellow: #ffb900;
-    }
-
-    .card {
-        border: none;
-        border-radius: 10px;
-        box-shadow: 0 2px 4px rgba(0,0,0,0.05), 0 1px 2px rgba(0,0,0,0.1);
-        transition: box-shadow 0.2s ease;
-    }
-
-    .card:hover {
-        box-shadow: 0 4px 12px rgba(0,0,0,0.1);
-    }
-
-    .contract-card {
-        transition: all 0.3s ease !important;
-    }
-
-    .contract-card:hover {
-        transform: translateY(-2px) !important;
-        box-shadow: 0 6px 20px rgba(0,0,0,0.1) !important;
-    }
-
-    .badge {
-        font-weight: 500;
-        letter-spacing: 0.3px;
-        padding: 4px 10px;
-        border-radius: 12px;
-    }
-
-    .btn {
-        border-radius: 4px;
-        font-weight: 500;
-        padding: 4px 12px;
-        transition: all 0.2s ease;
-        font-size: 11px;
-    }
-
-    .btn-sm {
-        padding: 2px 8px;
-        font-size: 10px;
-    }
-
-    .form-control {
-        border-radius: 4px;
-        border: 1px solid var(--ms-gray-200);
-        transition: border-color 0.2s ease, box-shadow 0.2s ease;
-    }
-
-    .form-control:focus {
-        border-color: var(--ms-blue);
-        box-shadow: 0 0 0 2px rgba(0,120,212,0.25);
-    }
-
-    .card-header.bg-primary {
-        background: linear-gradient(135deg, var(--ms-blue) 0%, var(--ms-blue-dark) 100%) !important;
-        border-bottom: none;
-    }
-
-    .rounded-circle {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-    }
-
-    code {
-        background: var(--ms-gray-100);
-        border-radius: 4px;
-        padding: 2px 6px;
-        font-size: 9px;
-    }
-
-    /* ============================================
-       PAYMENT HISTORY: alternating row colors
-       ============================================ */
-    #payment-history-table tbody tr.payment-even td {
-        background-color: #b9cbde !important;
-    }
-    #payment-history-table tbody tr.payment-odd td {
-        background-color: #ffffff !important;
-    }
-    #payment-history-table tbody tr.payment-even:hover td {
-        background-color: #a3b8ce !important;
-    }
-    #payment-history-table tbody tr.payment-odd:hover td {
-        background-color: #f5f7fa !important;
-    }
-
-    .table tbody tr {
-        transition: all 0.2s ease;
-    }
-
-    .action-icon {
-        display: inline-flex !important;
-        align-items: center !important;
-        justify-content: center !important;
-        width: 32px !important;
-        height: 32px !important;
-        border-radius: 4px !important;
-        text-decoration: none !important;
-        transition: all 0.2s ease !important;
-        color: #6c757d !important;
-    }
-
-    .action-icon:hover {
-        background-color: #e9ecef !important;
-        transform: scale(1.1) !important;
-    }
-
-    .action-icon.disabled {
-        cursor: not-allowed !important;
-        opacity: 1 !important;
-    }
-
-    .action-icon.disabled:hover {
-        background-color: transparent !important;
-        transform: none !important;
-    }
-
-    tfoot tr {
-        background: linear-gradient(135deg, #e8f0fe 0%, #d4e2fa 100%) !important;
-    }
-    tfoot tr td {
-        background: transparent !important;
-    }
-
-    @media (max-width: 768px) {
-        .display-4 { font-size: 2rem; }
-        .table { font-size: 10px; }
-    }
-
-    ::-webkit-scrollbar { width: 6px; height: 6px; }
-    ::-webkit-scrollbar-track { background: var(--ms-gray-100); border-radius: 4px; }
-    ::-webkit-scrollbar-thumb { background: var(--ms-gray-300); border-radius: 4px; }
-
-    @keyframes blinkStatus {
-        0%   { opacity: 1; transform: scale(1); }
-        25%  { opacity: 1; transform: scale(1.02); }
-        50%  { opacity: 1; transform: scale(1); }
-        75%  { opacity: 1; transform: scale(1.02); }
-        100% { opacity: 1; transform: scale(1); }
-    }
-    .status-blink { animation: blinkStatus 1.5s ease-in-out infinite !important; }
-    .badge-success.status-blink { animation-duration: 2s !important; }
-    .badge-danger.status-blink  { animation-duration: 0.8s !important; }
-    .badge-warning.status-blink { animation-duration: 1.2s !important; }
-    .badge-info.status-blink    { animation-duration: 1.8s !important; }
-
-    /* ============================================
-       TOOLTIPS
-       ============================================ */
-    .tooltip {
-        font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, system-ui, sans-serif !important;
-        z-index: 99999 !important;
-    }
-    .tooltip-inner {
-        background: linear-gradient(135deg, #1a237e 0%, #0d47a1 100%) !important;
-        color: #ffffff !important;
-        font-size: 12px !important;
-        font-weight: 500 !important;
-        padding: 8px 14px !important;
-        border-radius: 8px !important;
-        box-shadow: 0 4px 16px rgba(0,0,0,0.25) !important;
-        max-width: 320px !important;
-        text-align: left !important;
-        line-height: 1.5 !important;
-    }
-    .tooltip-inner strong { color: #ffc107 !important; font-weight: 700 !important; }
-    .tooltip.bs-tooltip-top .arrow::before,
-    .tooltip.bs-tooltip-auto[x-placement^="top"] .arrow::before { border-top-color: #1a237e !important; }
-    .tooltip.bs-tooltip-bottom .arrow::before,
-    .tooltip.bs-tooltip-auto[x-placement^="bottom"] .arrow::before { border-bottom-color: #1a237e !important; }
-    .tooltip.bs-tooltip-left .arrow::before,
-    .tooltip.bs-tooltip-auto[x-placement^="left"] .arrow::before { border-left-color: #1a237e !important; }
-    .tooltip.bs-tooltip-right .arrow::before,
-    .tooltip.bs-tooltip-auto[x-placement^="right"] .arrow::before { border-right-color: #1a237e !important; }
-
-    /* ============================================
-       ANULAR MODAL — PROFESSIONAL LAYOUT
-       ============================================ */
-    #anularModalShared {
-        z-index: 1055 !important;
-    }
-    #anularModalShared.modal {
-        opacity: 1 !important;
-        transition: none !important;
-    }
-   #anularModalShared .modal-dialog {
-    transition: none !important;
-    transform: none !important;
-    top: auto !important;
-    margin: 20px auto !important;
-    max-width: 720px !important;
-    width: 92% !important;
-    max-height: calc(100vh - 40px) !important;
+.anular-drawer-backdrop {
+    position: fixed;
+    top: 0; right: 0; bottom: 0; left: 0;
+    background: rgba(0, 0, 0, 0.45);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.25s ease;
+    z-index: 1040;
+}
+.anular-drawer-backdrop.is-open {
+    opacity: 1;
+    pointer-events: auto;
 }
 
-#anularModalShared .modal-content {
-    max-height: calc(100vh - 40px) !important;
-    display: flex !important;
-    flex-direction: column !important;
-}
-
-#anularModalShared .anular-modal-header,
-#anularModalShared .anular-modal-footer {
-    flex-shrink: 0 !important;
-}
-
-#anularModalShared .anular-modal-body {
-    overflow-y: auto !important;
-    flex: 1 1 auto !important;
-    min-height: 0 !important;
-}
-    .modal-backdrop { z-index: 1050 !important; }
-
-    /* Header */
-    .anular-modal-header {
-        background: linear-gradient(135deg, #b02a37 0%, #7a1a24 100%);
-        border-bottom: none;
-        padding: 20px 24px;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-    }
-    .anular-header-icon {
-        width: 48px;
-        height: 48px;
-        border-radius: 50%;
-        background: rgba(255,255,255,0.15);
-        border: 2px solid rgba(255,255,255,0.35);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        color: #ffffff;
-        font-size: 22px;
-        flex-shrink: 0;
-    }
-    .anular-modal-header .modal-title {
-        color: #ffffff;
-        font-weight: 700;
-        font-size: 19px;
-        letter-spacing: 0.2px;
-    }
-    .anular-header-id {
-        opacity: 0.85;
-        font-weight: 600;
-        color: white;
-    }
-    .anular-header-subtitle {
-        color: rgba(255,255,255,0.8);
-        font-size: 12px;
-        display: block;
-        margin-top: 2px;
-    }
-    .anular-modal-header .close {
-        color: #ffffff;
-        opacity: 0.8;
-        font-size: 26px;
-        text-shadow: none;
-        font-weight: 300;
-        padding: 0 4px;
-        margin: 0;
-    }
-    .anular-modal-header .close:hover {
-        opacity: 1;
-    }
-
-    /* Force the contract # in the header title to white */
-#anularModalShared .anular-modal-header .modal-title,
-#anularModalShared .anular-modal-header .modal-title span,
-#anularModalShared .anular-modal-header .anular-header-id {
-    color: #ffffff !important;
-}
-
-/* Force the close (×) button to white */
-#anularModalShared .anular-modal-header .close {
-    color: #ffffff !important;
-    opacity: 0.85 !important;
-    text-shadow: none !important;
-}
-#anularModalShared .anular-modal-header .close:hover,
-#anularModalShared .anular-modal-header .close:focus {
-    color: #ffffff !important;
-    opacity: 1 !important;
-}
-#anularModalShared .anular-modal-header .close span {
-    color: #ffffff !important;
-}
-    /* Body */
-    .anular-modal-body {
-        padding: 24px 28px;
-        background: #ffffff;
-    }
-
-    /* Unified warning banner (base state = amber) */
-.anular-warning-banner {
+.anular-drawer {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 440px;
+    max-width: 92vw;
+    background: #ffffff;
+    box-shadow: -8px 0 32px rgba(0, 0, 0, 0.18);
+    transform: translateX(100%);
+    transition: transform 0.28s cubic-bezier(0.2, 0.9, 0.3, 1);
+    z-index: 1050;
     display: flex;
-    align-items: flex-start;
-    gap: 12px;
-    background: #fff8e1;
-    border: 1px solid #ffd54f;
-    border-left: 4px solid #ffa726;
-    border-radius: 6px;
-    padding: 12px 16px;
-    margin-bottom: 16px;
-    font-size: 13px;
-    color: #5d4037;
-    line-height: 1.5;
-    transition: background 0.25s ease, border-color 0.25s ease, color 0.25s ease;
+    flex-direction: column;
 }
-.anular-warning-icon {
-    color: #ef6c00;
-    font-size: 18px;
-    margin-top: 1px;
+.anular-drawer.is-open {
+    transform: translateX(0);
+}
+
+.anular-drawer__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px 20px;
+    background: linear-gradient(135deg, #b02a37 0%, #7f1d27 100%);
+    color: #ffffff;
     flex-shrink: 0;
-    transition: color 0.25s ease;
+}
+.anular-drawer__icon {
+    width: 38px;
+    height: 38px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.16);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 16px;
+}
+.anular-drawer__close {
+    background: transparent;
+    border: none;
+    color: #ffffff;
+    font-size: 18px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    transition: background 0.15s ease;
+}
+.anular-drawer__close:hover,
+.anular-drawer__close:focus {
+    background: rgba(255, 255, 255, 0.18);
+    color: #ffffff;
+    outline: none;
 }
 
-/* Escalated state (when contract has pending cuotas) */
-.anular-warning-banner.anular-warning-banner-danger {
-    background: #ffebee;
-    border-color: #ef9a9a;
-    border-left-color: #d32f2f;
-    color: #b71c1c;
-}
-.anular-warning-banner.anular-warning-banner-danger .anular-warning-icon {
-    color: #c62828;
+.anular-drawer__body {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
 }
 
-    /* Section */
-    .anular-section {
-        margin-bottom: 20px;
-    }
-    .anular-section:last-child {
-        margin-bottom: 0;
-    }
-    .anular-section-header {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        font-size: 13px;
-        font-weight: 700;
-        color: #1a237e;
-        text-transform: uppercase;
-        letter-spacing: 0.6px;
-        margin-bottom: 12px;
-        padding-bottom: 8px;
-        border-bottom: 1px solid #e8eaf6;
-    }
-    .anular-section-header i {
-        color: #0078d4;
-        font-size: 14px;
-    }
+.anular-summary {
+    border: 1px solid #e1e5ea;
+    border-radius: 8px;
+    overflow: hidden;
+    background: #fafbfc;
+}
+.anular-summary__row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 8px 14px;
+    font-size: 13px;
+    border-bottom: 1px solid #eef1f4;
+}
+.anular-summary__row:last-child {
+    border-bottom: none;
+}
+.anular-summary__label {
+    color: #605e5c;
+    font-weight: 500;
+}
+.anular-summary__value {
+    color: #201f1e;
+    font-weight: 600;
+    text-align: right;
+}
 
-    /* Summary grid */
-    .anular-summary-grid {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 1px;
-        background: #e8eaf6;
-        border: 1px solid #e8eaf6;
-        border-radius: 6px;
-        overflow: hidden;
-    }
-    .anular-summary-item {
-        background: #fafbff;
-        padding: 10px 14px;
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-    }
-    .anular-summary-label {
-        font-size: 10px;
-        font-weight: 600;
-        color: #5c6bc0;
-        text-transform: uppercase;
-        letter-spacing: 0.4px;
-    }
-    .anular-summary-value {
-        font-size: 14px;
-        font-weight: 600;
-        color: #212529;
-        line-height: 1.35;
-        word-break: break-word;
-    }
-    .anular-summary-amount {
-        color: #1e7e34;
-        font-weight: 700;
-    }
+.anular-drawer__footer {
+    margin-top: auto;
+    padding-top: 16px;
+    border-top: 1px solid #eef1f4;
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    flex-shrink: 0;
+}
 
-    /* Textarea */
-    .anular-textarea {
-        font-size: 13px;
-        line-height: 1.5;
-        border-radius: 6px;
-        border: 1px solid #d0d7de;
-        resize: vertical;
-        min-height: 96px;
-        padding: 10px 12px;
-    }
-    .anular-textarea:focus {
-        border-color: #0078d4;
-        box-shadow: 0 0 0 3px rgba(0,120,212,0.15);
-    }
-    .anular-helper-row {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        margin-top: 6px;
-    }
-    .anular-helper-row small {
-        font-size: 11px;
-    }
+body.anular-drawer-open {
+    overflow: hidden;
+}
 
-    /* Confirmation checkbox */
-    .anular-confirm-box {
-        background: #f8f9fa;
-        border: 1px solid #dee2e6;
-        border-radius: 6px;
-        padding: 14px 16px;
-    }
-    .anular-confirm-label {
-        display: flex;
-        align-items: flex-start;
-        gap: 10px;
-        cursor: pointer;
-        margin: 0;
-        font-weight: 500;
-    }
-    .anular-confirm-label input[type="checkbox"] {
-        position: absolute;
-        opacity: 0;
-        width: 0;
-        height: 0;
-    }
-    .anular-confirm-checkbox {
-        width: 18px;
-        height: 18px;
-        border: 2px solid #b02a37;
-        border-radius: 4px;
-        flex-shrink: 0;
-        margin-top: 1px;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        transition: all 0.15s ease;
-        background: #ffffff;
-        position: relative;
-    }
-    .anular-confirm-label input[type="checkbox"]:checked + .anular-confirm-checkbox {
-        background: #b02a37;
-        border-color: #b02a37;
-    }
-    .anular-confirm-label input[type="checkbox"]:checked + .anular-confirm-checkbox::after {
-        content: '';
-        display: block;
-        width: 4px;
-        height: 9px;
-        border: solid #ffffff;
-        border-width: 0 2px 2px 0;
-        transform: rotate(45deg) translate(-1px, -2px);
-    }
-    .anular-confirm-label input[type="checkbox"]:focus + .anular-confirm-checkbox {
-        box-shadow: 0 0 0 3px rgba(176,42,55,0.2);
-    }
-    .anular-confirm-text {
-        font-size: 13px;
-        color: #212529;
-        line-height: 1.5;
-    }
-    .anular-confirm-text strong {
-        color: #b02a37;
-        text-transform: uppercase;
-        font-weight: 700;
-    }
+/* ============================================================ */
+/* RECEIPTS DRAWER — mirrors the Anular drawer for visual        */
+/* consistency. Solves the BS4 dropdown clipping bug with 12+    */
+/* receipts by rendering each item as a row inside a dedicated   */
+/* scrollable container, rendered at position:fixed on <body>.   */
+/* ============================================================ */
 
-    /* Footer */
-    .anular-modal-footer {
-        background: #f8f9fa;
-        border-top: 1px solid #e8eaf6;
-        padding: 16px 24px;
-        display: flex;
-        justify-content: flex-end;
-        gap: 8px;
-    }
-    .anular-btn-cancel {
-        background: #ffffff;
-        border: 1px solid #d0d7de;
-        color: #495057;
-        font-weight: 600;
-        font-size: 13px;
-        padding: 8px 18px;
-        border-radius: 6px;
-    }
-    .anular-btn-cancel:hover {
-        background: #f1f3f5;
-        color: #212529;
-    }
-    .anular-btn-confirm {
-        background: linear-gradient(135deg, #dc3545 0%, #b02a37 100%);
-        border: none;
-        color: #ffffff;
-        font-weight: 600;
-        font-size: 13px;
-        padding: 8px 18px;
-        border-radius: 6px;
-        box-shadow: 0 2px 6px rgba(176,42,55,0.3);
-        transition: all 0.2s ease;
-    }
-    .anular-btn-confirm:hover:not(:disabled) {
-        background: linear-gradient(135deg, #c82333 0%, #941e29 100%);
-        box-shadow: 0 4px 10px rgba(176,42,55,0.4);
-        transform: translateY(-1px);
-    }
-    .anular-btn-confirm:disabled {
-        opacity: 0.65;
-        cursor: not-allowed;
-    }
+.receipts-drawer-backdrop {
+    position: fixed;
+    top: 0; right: 0; bottom: 0; left: 0;
+    background: rgba(0, 0, 0, 0.45);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.25s ease;
+    z-index: 1040;
+}
+.receipts-drawer-backdrop.is-open {
+    opacity: 1;
+    pointer-events: auto;
+}
 
-    @media (max-width: 576px) {
-        .anular-summary-grid {
-            grid-template-columns: 1fr;
-        }
-        .anular-modal-body {
-            padding: 18px 18px;
-        }
-        .anular-modal-header {
-            padding: 16px 18px;
-        }
-        .anular-header-icon {
-            width: 40px;
-            height: 40px;
-            font-size: 18px;
-        }
-        .anular-modal-header .modal-title {
-            font-size: 16px;
-        }
-    }
+.receipts-drawer {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 420px;
+    max-width: 92vw;
+    background: #ffffff;
+    box-shadow: -8px 0 32px rgba(0, 0, 0, 0.18);
+    transform: translateX(100%);
+    transition: transform 0.28s cubic-bezier(0.2, 0.9, 0.3, 1);
+    z-index: 1050;
+    display: flex;
+    flex-direction: column;
+}
+.receipts-drawer.is-open {
+    transform: translateX(0);
+}
+
+.receipts-drawer__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px 20px;
+    background: linear-gradient(135deg, #1e7e34 0%, #145c24 100%);
+    color: #ffffff;
+    flex-shrink: 0;
+}
+.receipts-drawer__icon {
+    width: 38px;
+    height: 38px;
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.16);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 16px;
+}
+.receipts-drawer__close {
+    background: transparent;
+    border: none;
+    color: #ffffff;
+    font-size: 18px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    transition: background 0.15s ease;
+}
+.receipts-drawer__close:hover,
+.receipts-drawer__close:focus {
+    background: rgba(255, 255, 255, 0.18);
+    color: #ffffff;
+    outline: none;
+}
+
+.receipts-drawer__body {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    padding: 16px 20px;
+    -webkit-overflow-scrolling: touch;
+}
+
+.receipts-drawer__footer {
+    flex-shrink: 0;
+    padding: 12px 20px;
+    border-top: 1px solid #eef1f4;
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    background: #ffffff;
+}
+
+.receipts-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.receipt-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 12px;
+    border: 1px solid #e1e5ea;
+    border-radius: 8px;
+    background: #fafbfc;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+.receipt-row:hover {
+    background: #f3f6fa;
+    border-color: #c8d1db;
+}
+.receipt-row__num {
+    font-weight: 700;
+    color: #1e7e34;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 13px;
+    letter-spacing: 0.02em;
+}
+.receipt-row__date {
+    font-size: 12px;
+    color: #605e5c;
+    margin-top: 2px;
+}
+.receipt-row__actions {
+    display: flex;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+body.receipts-drawer-open {
+    overflow: hidden;
+}
+
 CSS
 );
 
+// ============================================================
+// ANULAR CONTRACT — DRAWER CONTROLLER
+// ============================================================
 $this->registerJs(
-    <<<'JS'
-$(document).ready(function() {
-    console.log('Document ready - Initializing Bootstrap 4 components');
+    <<<JS
+(function () {
+    'use strict';
 
-    // Initialize tooltips
-    $('[data-toggle="tooltip"]').tooltip({
-        trigger: 'hover',
-        placement: 'top',
-        html: true,
-        container: 'body',
-        delay: { show: 300, hide: 100 }
-    });
+    var drawer     = document.getElementById('anularDrawer');
+    var backdrop   = document.getElementById('anularDrawerBackdrop');
+    var form       = document.getElementById('anularForm');
+    var motivoEl   = document.getElementById('anularMotivo');
+    var motivoErr  = document.getElementById('anularMotivoError');
 
-    $('.collapse').on('shown.bs.collapse', function () {
-        $('[data-toggle="tooltip"]').tooltip('dispose').tooltip({
-            trigger: 'hover',
-            placement: 'top',
-            html: true,
-            container: 'body',
-            delay: { show: 300, hide: 100 }
-        });
-    });
+    if (!drawer || !backdrop || !form) return;
 
-    // Contract card chevron toggle
-    $('.contract-card .card-header').on('click', function() {
-        var icon = $(this).find('.contract-toggle-icon');
-        if (icon.hasClass('fa-chevron-down')) {
-            icon.removeClass('fa-chevron-down').addClass('fa-chevron-up');
-        } else {
-            icon.removeClass('fa-chevron-up').addClass('fa-chevron-down');
-        }
-    });
+    var lastFocusedEl = null;
 
-    // Character counter for the reason textarea
-    $(document).on('input', '#anulado_motivo_shared', function() {
-        var len = $(this).val().length;
-        $('#anular-charcount').text(len);
-    });
+    function openDrawer(btn) {
+        lastFocusedEl = btn;
 
-    // ============================================================
-    // ANULAR: populate + show shared modal
-    // ============================================================
-    $(document).on('click', '.btn-anular', function(e) {
-        e.preventDefault();
-        e.stopPropagation();
+        // Populate summary from data-attributes
+        document.getElementById('anularNro').textContent          = btn.dataset.contratoNro      || '—';
+        document.getElementById('anularPlan').textContent         = btn.dataset.contratoPlan     || '—';
+        document.getElementById('anularClinica').textContent      = btn.dataset.contratoClinica  || '—';
+        document.getElementById('anularMonto').textContent        = '$ ' + (btn.dataset.contratoMonto || '0.00');
+        document.getElementById('anularPendingCuotas').textContent = btn.dataset.contratoPendingCuotas || '0';
 
-        var $btn = $(this);
-        var id       = $btn.data('contrato-id');
-        var nro      = $btn.data('contrato-nro');
-        var plan     = $btn.data('contrato-plan');
-        var clinica  = $btn.data('contrato-clinica');
-        var fechaIni = $btn.data('contrato-fecha-ini');
-        var fechaVen = $btn.data('contrato-fecha-ven');
-        var monto    = $btn.data('contrato-monto');
-        var estatus  = $btn.data('contrato-estatus');
-        var pendingCuotas = parseInt($btn.data('contrato-pending-cuotas')) || 0;
+        var ini = btn.dataset.contratoFechaIni || '—';
+        var ven = btn.dataset.contratoFechaVen || 'N/A';
+        document.getElementById('anularVigencia').textContent = ini + ' → ' + ven;
 
-        console.log('Anular clicked, contract ID:', id);
+        // Set hidden contrato_id — the POST action reads it server-side.
+        document.getElementById('anularContratoId').value = btn.dataset.contratoId || '';
 
-        $('.modal-backdrop').remove();
-        $('body').removeClass('modal-open').css('padding-right', '');
+        // Reset field state
+        motivoEl.value = '';
+        motivoEl.classList.remove('is-invalid');
+        motivoErr.style.display = 'none';
+        motivoErr.textContent = '';
+        // Open
+        drawer.classList.add('is-open');
+        backdrop.classList.add('is-open');
+        drawer.setAttribute('aria-hidden', 'false');
+        backdrop.setAttribute('aria-hidden', 'false');
+        document.body.classList.add('anular-drawer-open');
 
-        var $form = $('#anular-shared-form');
-if ($form.length) {
-    $form[0].reset();
-
-    // Use the Yii-generated base action (works in dev AND prod)
-    var baseAction = $form.data('base-action');
-    if (!baseAction) {
-        // Fallback: derive from current URL path
-        baseAction = window.location.pathname.replace(/\/contratos\/.*$/, '/contratos/anular');
+        // Focus the textarea after transition
+        setTimeout(function () { motivoEl.focus(); }, 280);
     }
-    var separator = baseAction.indexOf('?') >= 0 ? '&' : '?';
-    $form.attr('action', baseAction + separator + 'id=' + id);
-}
 
-        $('#anular-modal-id').text(id);
-        $('#anular-modal-contrato-id').val(id);
-        $('#anular-summary-id').text(id);
-        $('#anular-summary-nro').text(nro);
-        $('#anular-summary-plan').text(plan);
-        $('#anular-summary-clinica').text(clinica);
-        $('#anular-summary-fecha-ini').text(fechaIni);
-        $('#anular-summary-fecha-ven').text(fechaVen);
-        $('#anular-summary-monto').text('$' + monto);
+    function closeDrawer() {
+        drawer.classList.remove('is-open');
+        backdrop.classList.remove('is-open');
+        drawer.setAttribute('aria-hidden', 'true');
+        backdrop.setAttribute('aria-hidden', 'true');
+        document.body.classList.remove('anular-drawer-open');
 
-        var statusClassMap = {
-            'Registrado': 'badge-primary',
-            'Activo': 'badge-success',
-            'Anulado': 'badge-danger',
-            'Vencido': 'badge-warning',
-            'suspendido': 'badge-secondary',
-            'Pendiente': 'badge-info'
-        };
-        var cls = statusClassMap[estatus] || 'badge-light';
-        $('#anular-summary-estatus').html('<span class="badge ' + cls + '">' + estatus + '</span>');
+        if (lastFocusedEl && typeof lastFocusedEl.focus === 'function') {
+            lastFocusedEl.focus();
+        }
+        lastFocusedEl = null;
+    }
 
-        var $banner = $('#anular-warning-banner');
-var $icon   = $('#anular-warning-icon');
-var $extra  = $('#anular-warning-extra');
-
-if (pendingCuotas > 0) {
-    // Escalate banner to red and show extra sentence
-    $('#anular-pending-count').text(pendingCuotas);
-    $extra.show();
-    $banner.addClass('anular-warning-banner-danger');
-    $icon.removeClass('fa-exclamation-triangle fa-info-circle')
-         .addClass('fa-exclamation-circle');
-} else {
-    // Reset to amber state
-    $extra.hide();
-    $banner.removeClass('anular-warning-banner-danger');
-    $icon.removeClass('fa-exclamation-circle fa-info-circle')
-         .addClass('fa-exclamation-triangle');
-}
-
-        $('#anular-charcount').text(0);
-
-        $('#anularModalShared').modal({
-            backdrop: 'static',
-            keyboard: true,
-            show: true
-        });
-
-        $('#anularModalShared').off('shown.bs.modal.cleanup').on('shown.bs.modal.cleanup', function() {
-    var $dialog = $(this).find('.modal-dialog');
-    $dialog.css({
-        'transform': 'none',
-        'top': 'auto',
-        'margin': '20px auto',
-        'max-height': 'calc(100vh - 40px)'
-    });
-    $(this).find('.modal-content').css({
-        'max-height': 'calc(100vh - 40px)',
-        'display': 'flex',
-        'flex-direction': 'column'
-    });
-    $(this).find('.anular-modal-body').css({
-        'overflow-y': 'auto',
-        'flex': '1 1 auto',
-        'min-height': '0'
-    });
-});
-    });
-
-    $(document).on('shown.bs.modal', '#anularModalShared', function () {
-        $(this).find('[data-toggle="tooltip"]').tooltip({
-            trigger: 'hover',
-            placement: 'top',
-            html: true,
-            container: 'body'
-        });
-    });
-
-    // Anular form submission
-    $(document).on('submit', '#anular-shared-form', function(e) {
-        var motivo = $('#anulado_motivo_shared').val().trim();
-
-        // Soft validation: warn if reason is too short
-        if (motivo.length < 10) {
+    // Delegate click for all .btn-anular and [data-dismiss="anular"]
+    document.addEventListener('click', function (e) {
+        var btn = e.target.closest('.btn-anular');
+        if (btn) {
             e.preventDefault();
-            alert('Por favor, indique un motivo con al menos 10 caracteres.');
-            $('#anulado_motivo_shared').focus();
-            return false;
+            e.stopPropagation();
+            openDrawer(btn);
+            return;
         }
 
-        var submitBtn = $(this).find('button[type="submit"]');
-        submitBtn.prop('disabled', true)
-                 .html('<i class="fas fa-spinner fa-spin mr-1"></i> Anulando...');
-        return true;
+        var closer = e.target.closest('[data-dismiss="anular"]');
+        if (closer) {
+            e.preventDefault();
+            closeDrawer();
+        }
     });
 
-    console.log('.btn-anular buttons found:', $('.btn-anular').length);
-    console.log('Shared modal found:', $('#anularModalShared').length);
-    console.log('Bootstrap modal available:', typeof $.fn.modal === 'function');
-});
+    // Backdrop click
+    backdrop.addEventListener('click', closeDrawer);
+
+    // ESC key
+    document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && drawer.classList.contains('is-open')) {
+            closeDrawer();
+        }
+    });
+
+    // Keep the reason minimum explicit and show feedback before native submit.
+    form.addEventListener('submit', function (e) {
+        var value = (motivoEl.value || '').trim();
+        if (value.length < 10) {
+            e.preventDefault();
+            motivoEl.classList.add('is-invalid');
+            motivoErr.textContent = 'El motivo debe tener al menos 10 caracteres.';
+            motivoErr.style.display = 'block';
+            motivoEl.focus();
+            return;
+        }
+    });
+
+    motivoEl.addEventListener('input', function () {
+        if (motivoEl.value.trim().length >= 10) {
+            motivoEl.classList.remove('is-invalid');
+            motivoErr.style.display = 'none';
+            motivoErr.textContent = '';
+        }
+    });
+})();
 JS
 );
-?>
+
+// ============================================================
+// RECEIPTS DRAWER — CONTROLLER
+// Renders the receipt list from data-attributes on the trigger.
+// Because the drawer lives outside the table / collapse / card
+// containers, its internal overflow-y:auto scrolls cleanly and is
+// never clipped by .table-responsive.
+// ============================================================
+$this->registerJs(
+    <<<JS
+(function () {
+    'use strict';
+
+    var drawer    = document.getElementById('receiptsDrawer');
+    var backdrop  = document.getElementById('receiptsDrawerBackdrop');
+    var listEl    = document.getElementById('receiptsDrawerList');
+    var subEl     = document.getElementById('receiptsDrawerSubtitle');
+    var printAll  = document.getElementById('receiptsPrintAllBtn');
+
+    if (!drawer || !backdrop || !listEl) return;
+
+    var lastFocused = null;
+
+    function openDrawer(btn) {
+        lastFocused = btn;
+
+        var receipts = [];
+        try {
+            receipts = JSON.parse(btn.dataset.receipts || '[]');
+        } catch (e) {
+            receipts = [];
+        }
+
+        var paymentId = btn.dataset.paymentId || '';
+        subEl.textContent = receipts.length + ' recibo(s) — Pago #' + paymentId;
+
+        // Rebuild list
+        listEl.innerHTML = '';
+        receipts.forEach(function (r) {
+            var row = document.createElement('div');
+            row.className = 'receipt-row';
+
+            var info = document.createElement('div');
+            var num  = document.createElement('div');
+            num.className = 'receipt-row__num';
+            num.textContent = r.number || '—';
+            var date = document.createElement('div');
+            date.className = 'receipt-row__date';
+            date.textContent = r.date || '';
+            info.appendChild(num);
+            info.appendChild(date);
+
+            var actions = document.createElement('div');
+            actions.className = 'receipt-row__actions';
+            var link = document.createElement('a');
+            link.href = r.printUrl || '#';
+            link.target = '_blank';
+            link.rel = 'noopener';
+            link.className = 'btn btn-sm btn-outline-success';
+            link.title = 'Imprimir recibo';
+            link.innerHTML = '<i class="fas fa-print"></i>';
+            actions.appendChild(link);
+
+            row.appendChild(info);
+            row.appendChild(actions);
+            listEl.appendChild(row);
+        });
+
+        printAll.href = btn.dataset.printAllUrl || '#';
+
+        drawer.classList.add('is-open');
+        backdrop.classList.add('is-open');
+        drawer.setAttribute('aria-hidden', 'false');
+        backdrop.setAttribute('aria-hidden', 'false');
+        document.body.classList.add('receipts-drawer-open');
+
+        // Move focus into the drawer for keyboard users
+        setTimeout(function () {
+            var first = listEl.querySelector('a, button');
+            if (first) {
+                first.focus();
+            } else {
+                drawer.querySelector('[data-dismiss="receipts"]').focus();
+            }
+        }, 280);
+    }
+
+    function closeDrawer() {
+        drawer.classList.remove('is-open');
+        backdrop.classList.remove('is-open');
+        drawer.setAttribute('aria-hidden', 'true');
+        backdrop.setAttribute('aria-hidden', 'true');
+        document.body.classList.remove('receipts-drawer-open');
+
+        if (lastFocused && typeof lastFocused.focus === 'function') {
+            lastFocused.focus();
+        }
+        lastFocused = null;
+    }
+
+    // Delegate: open on .btn-receipts-drawer, close on [data-dismiss="receipts"]
+    document.addEventListener('click', function (e) {
+        var opener = e.target.closest('.btn-receipts-drawer');
+        if (opener) {
+            e.preventDefault();
+            e.stopPropagation();
+            openDrawer(opener);
+            return;
+        }
+
+        var closer = e.target.closest('[data-dismiss="receipts"]');
+        if (closer) {
+            e.preventDefault();
+            closeDrawer();
+        }
+    });
+
+    backdrop.addEventListener('click', closeDrawer);
+
+    document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && drawer.classList.contains('is-open')) {
+            closeDrawer();
+        }
+    });
+})();
+JS
+);

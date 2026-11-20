@@ -29,6 +29,14 @@ $rol = UserHelper::getMyRol();
 $permisos = ($rol == 'superadmin' || $rol == 'COORDINADOR-CLINICA' || $rol == 'GERENTE-OPERACIONES' || $rol == 'GERENTE-COMERCIALIZACION');
 $isReadOnly = ($rol == 'COORDINADOR-CLINICA' || $rol == 'Asesor');
 
+// --- Granular permissions ---
+// Who can create/edit baremos (add form, update button, status switch)
+$canEdit   = in_array($rol, ['superadmin', 'COORDINADOR-CLINICA', 'GERENTE-OPERACIONES', 'GERENTE-COMERCIALIZACION']);
+// Who can delete baremos (delete button) - COORDINADOR-CLINICA excluded
+$canDelete = in_array($rol, ['superadmin', 'GERENTE-OPERACIONES', 'GERENTE-COMERCIALIZACION']);
+// Who can import from Excel (COORDINADOR-CLINICA may import; Asesor may not)
+$canImport = $canEdit;
+
 // --- BREADCRUMBS ---
 if ($permisos == true) {
     $this->params['breadcrumbs'][] = ['label' => 'CLÍNICAS', 'url' => ['/rm-clinica/index']];
@@ -48,7 +56,7 @@ $this->title = 'Gestión de Baremos de ' . Html::encode($clinica->nombre);
     <div class="header-section d-flex align-items-center justify-content-between">
         <h1><?= Html::encode($this->title) ?></h1>
         <div class="header-buttons-group d-flex align-items-center flex-grow-1">
-            <?php if (!$isReadOnly): ?>
+            <?php if ($canImport): ?>
                 <?= Html::a(
                     '<i class="fas fa-download mr-2"></i> Descargar Plantilla',
                     ['download-template', 'clinica_id' => $clinica->id],
@@ -105,7 +113,7 @@ $this->title = 'Gestión de Baremos de ' . Html::encode($clinica->nombre);
         </div>
     </div>
 
-    <?php if ($permisos && !$isReadOnly) : ?>
+    <?php if ($canEdit) : ?>
         <div class="ms-panel ms-panel-fh border-blue">
             <div class="ms-panel-header">
                 <h3 class="section-title">
@@ -358,38 +366,33 @@ $this->title = 'Gestión de Baremos de ' . Html::encode($clinica->nombre);
                             'format' => 'raw',
                             'headerOptions' => ['class' => 'text-left header-link'],
                             'contentOptions' => ['style' => 'text-align: center; padding: 10px !important;'],
-                            'value' => function ($model) use ($permisos, $isReadOnly) {
-                                // If user is read-only (COORDINADOR-CLINICA or Asesor), don't show switch
-                                if ($isReadOnly) {
+                            'value' => function ($model) use ($canEdit) {
+                                // If user cannot edit, show a static badge instead of the switch
+                                if (!$canEdit) {
                                     return '<span class="status-badge ' . ($model->estatus == 'Activo' ? 'active' : 'inactive') . '">' .
                                         ($model->estatus == 'Activo' ? 'Activo' : 'Inactivo') . '</span>';
                                 }
 
-                                if ($permisos) {
-                                    $isActive = ($model->estatus === 'Activo' || $model->estatus === 1 || $model->estatus === true);
+                                $isActive = ($model->estatus === 'Activo' || $model->estatus === 1 || $model->estatus === true);
 
-                                    return SwitchInput::widget([
-                                        'name' => 'status_' . $model->id,
-                                        'value' => $isActive,
-                                        'pluginEvents' => [
-                                            'switchChange.bootstrapSwitch' => "function(e){updatestatus('$model->id')}"
-                                        ],
-                                        'pluginOptions' => [
-                                            'onText' => 'Activo',
-                                            'offText' => 'Inactivo',
-                                            'onColor' => 'success',
-                                            'offColor' => 'danger',
-                                            'state' => $isActive
-                                        ],
-                                        'options' => [
-                                            'id' => 'status-switch-' . $model->id
-                                        ],
-                                        'labelOptions' => ['style' => 'font-size: 12px;'],
-                                    ]);
-                                } else {
-                                    return '<span class="status-badge ' . ($model->estatus == 'Activo' ? 'active' : 'inactive') . '">' .
-                                        ($model->estatus == 'Activo' ? 'Activo' : 'Inactivo') . '</span>';
-                                }
+                                return SwitchInput::widget([
+                                    'name' => 'status_' . $model->id,
+                                    'value' => $isActive,
+                                    'pluginEvents' => [
+                                        'switchChange.bootstrapSwitch' => "function(e){updatestatus('$model->id')}"
+                                    ],
+                                    'pluginOptions' => [
+                                        'onText' => 'Activo',
+                                        'offText' => 'Inactivo',
+                                        'onColor' => 'success',
+                                        'offColor' => 'danger',
+                                        'state' => $isActive
+                                    ],
+                                    'options' => [
+                                        'id' => 'status-switch-' . $model->id
+                                    ],
+                                    'labelOptions' => ['style' => 'font-size: 12px;'],
+                                ]);
                             },
                             'filterType' => GridView::FILTER_SELECT2,
                             'filter' => ['Activo' => 'Activo', 'Inactivo' => 'Inactivo'],
@@ -401,7 +404,10 @@ $this->title = 'Gestión de Baremos de ' . Html::encode($clinica->nombre);
                         [
                             'class' => 'yii\grid\ActionColumn',
                             'header' => 'ACCIONES',
-                            'template' => $isReadOnly ? '<div class="d-flex justify-content-center gap-0">{view}</div>' : '<div class="d-flex justify-content-center gap-0">{view}{update}{delete}</div>',
+                            'template' => '<div class="d-flex justify-content-center gap-0">{view}'
+                                . ($canEdit ? '{update}' : '')
+                                . ($canDelete ? '{delete}' : '')
+                                . '</div>',
                             'options' => ['style' => 'width:55px; min-width:55px;'],
                             'headerOptions' => ['style' => 'color: white!important;'],
                             'contentOptions' => ['style' => 'text-align: center; padding: 10 !important;'],
@@ -416,8 +422,8 @@ $this->title = 'Gestión de Baremos de ' . Html::encode($clinica->nombre);
                                         ]
                                     );
                                 },
-                                'update' => function ($url, $model, $key) use ($permisos, $isReadOnly) {
-                                    if ($permisos && !$isReadOnly) {
+                                'update' => function ($url, $model, $key) use ($canEdit) {
+                                    if ($canEdit) {
                                         return Html::a(
                                             '<i class="fas fa-pencil-alt"></i>',
                                             Url::to(['update', 'id' => $model->id]),
@@ -429,8 +435,8 @@ $this->title = 'Gestión de Baremos de ' . Html::encode($clinica->nombre);
                                     }
                                     return '';
                                 },
-                                'delete' => function ($url, $model, $key) use ($permisos, $isReadOnly) {
-                                    if ($permisos && !$isReadOnly) {
+                                'delete' => function ($url, $model, $key) use ($canDelete) {
+                                    if ($canDelete) {
                                         return Html::a(
                                             '<i class="far fa-trash-alt"></i>',
                                             Url::to(['delete', 'id' => $model->id]),
@@ -818,7 +824,7 @@ $this->title = 'Gestión de Baremos de ' . Html::encode($clinica->nombre);
 
     // Status update function
     function updatestatus(id) {
-        <?php if (!$isReadOnly): ?>
+        <?php if ($canEdit): ?>
             $.ajax({
                 url: '<?= Url::to(['updatestatus']) ?>',
                 type: 'POST',
