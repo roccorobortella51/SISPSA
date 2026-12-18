@@ -7,7 +7,6 @@ use yii\helpers\Html;
 /* @var $afiliado app\models\UserDatos */
 /* @var $siniestro app\models\SisSiniestro */
 /* @var $services array */
-/* @var $totalCost float */
 /* @var $appointmentDate string */
 /* @var $appointmentTime string */
 /* @var $clinicaName string */
@@ -160,9 +159,8 @@ $fullName = trim($fullName);
                 <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border: 1px solid #e8ecf1; border-radius: 8px; overflow: hidden;">
                     <thead>
                         <tr style="background: #011F3E;">
-                            <th style="padding: 10px 14px; text-align: left; font-size: 12px; font-weight: 600; color: #ffffff; text-transform: uppercase; letter-spacing: 0.4px; border-bottom: 2px solid #009EFB; width: 40%;">Servicio</th>
-                            <th style="padding: 10px 14px; text-align: left; font-size: 12px; font-weight: 600; color: #ffffff; text-transform: uppercase; letter-spacing: 0.4px; border-bottom: 2px solid #009EFB; width: 25%;">Área</th>
-                            <th style="padding: 10px 14px; text-align: right; font-size: 12px; font-weight: 600; color: #ffffff; text-transform: uppercase; letter-spacing: 0.4px; border-bottom: 2px solid #009EFB; width: 35%;">Costo</th>
+                            <th style="padding: 10px 14px; text-align: left; font-size: 12px; font-weight: 600; color: #ffffff; text-transform: uppercase; letter-spacing: 0.4px; border-bottom: 2px solid #009EFB; width: 60%;">Servicio</th>
+                            <th style="padding: 10px 14px; text-align: left; font-size: 12px; font-weight: 600; color: #ffffff; text-transform: uppercase; letter-spacing: 0.4px; border-bottom: 2px solid #009EFB; width: 40%;">Área</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -170,29 +168,13 @@ $fullName = trim($fullName);
                             <tr style="border-bottom: 1px solid #f0f0f0;">
                                 <td style="padding: 10px 14px; font-size: 14px; color: #2c3e50;">
                                     <span style="font-weight: 500;"><?= Html::encode($service['name']) ?></span>
-                                    <?php if (!empty($service['description'])): ?>
-                                        <br><span style="font-size: 12px; color: #718096;"><?= Html::encode($service['description']) ?></span>
-                                    <?php endif; ?>
                                 </td>
                                 <td style="padding: 10px 14px; font-size: 13px; color: #4a5568;">
                                     <span style="background: #e8f4fd; padding: 3px 12px; border-radius: 12px; font-size: 12px; color: #009EFB; display: inline-block;"><?= Html::encode($service['area']) ?></span>
                                 </td>
-                                <td style="padding: 10px 14px; text-align: right; font-size: 15px; color: #009EFB; font-weight: 600;">
-                                    $<?= number_format($service['price'], 2) ?>
-                                </td>
                             </tr>
                         <?php endforeach; ?>
                     </tbody>
-                    <tfoot>
-                        <tr style="background: #f8fafc; border-top: 2px solid #009EFB;">
-                            <td colspan="2" style="padding: 12px 14px; text-align: right; font-size: 15px; font-weight: 600; color: #011F3E;">
-                                <span style="font-size: 16px;">Total</span>
-                            </td>
-                            <td style="padding: 12px 14px; text-align: right; font-size: 17px; color: #009EFB; font-weight: 700;">
-                                $<?= number_format($totalCost, 2) ?>
-                            </td>
-                        </tr>
-                    </tfoot>
                 </table>
             </td>
         </tr>

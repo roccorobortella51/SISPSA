@@ -207,26 +207,6 @@
             border-bottom: none;
         }
 
-        .services-table .total-row {
-            background: #f8fafc;
-            font-weight: 600;
-        }
-
-        .services-table .total-row td {
-            padding: 12px 14px;
-            border-top: 2px solid #009EFB;
-            font-size: 15px;
-        }
-
-        .services-table .total-row .total-label {
-            color: #011F3E;
-        }
-
-        .services-table .total-row .total-amount {
-            color: #009EFB;
-            font-size: 17px;
-        }
-
         .service-name {
             font-weight: 500;
             color: #2c3e50;

@@ -7,6 +7,7 @@ use app\models\Contratos;
 use app\models\UserDatos;
 use app\models\ContratosSearch;
 use app\models\Cuotas;
+use app\models\Planes;
 use yii\web\Controller;
 use yii\web\NotFoundHttpException;
 use yii\filters\VerbFilter;
@@ -304,6 +305,224 @@ class ContratosController extends Controller
             'sourceContract' => $source,
             'minDate'        => $minDate,
         ]);
+    }
+
+    /**
+     * Replaces an active contract with a contract using a different plan.
+     *
+     * @param int $id
+     * @return string|\yii\web\Response
+     */
+    public function actionChangePlan($id)
+    {
+        $source = $this->findModel($id);
+        $sourceId = (int)$source->id;
+        $returnRoute = ['index-list', 'user_id' => $source->user_id];
+
+        if (
+            !Yii::$app->user->can('superadmin') &&
+            !Yii::$app->user->can('GERENTE-COMERCIALIZACION') &&
+            !Yii::$app->user->can('GERENTE-CLINICA') &&
+            !Yii::$app->user->can('GERENTE-OPERACIONES')
+        ) {
+            Yii::$app->session->setFlash('error', 'No tiene permisos para cambiar el plan de contratos.');
+            return $this->redirect($returnRoute);
+        }
+
+        if ($source->estatus !== Contratos::STATUS_ACTIVO) {
+            Yii::$app->session->setFlash('error', 'Solo se puede cambiar el plan de contratos activos.');
+            return $this->redirect($returnRoute);
+        }
+
+        $plans = [];
+        if ($source->clinica_id !== null) {
+            $plansQuery = Planes::find()
+                ->where([
+                    'estatus' => 'Activo',
+                    'clinica_id' => $source->clinica_id,
+                ])
+                ->andWhere(['IS', 'deleted_at', null]);
+            if ($source->plan_id !== null) {
+                $plansQuery->andWhere(['!=', 'id', $source->plan_id]);
+            }
+            $plans = $plansQuery->orderBy(['nombre' => SORT_ASC])->all();
+        }
+        $planOptions = [];
+        foreach ($plans as $plan) {
+            $planOptions[$plan->id] = $plan->nombre . ' (' . Yii::$app->formatter->asCurrency($plan->precio, 'USD') . ')';
+        }
+
+        $today = date('Y-m-d');
+        $postedPlanId = Yii::$app->request->post('plan_id', $plans ? (string)$plans[0]->id : '');
+        $postedStartDate = Yii::$app->request->post('fecha_ini', $today);
+        $calculatedEndDate = $today;
+        if ($this->isValidContractDate($postedStartDate)) {
+            $calculatedEndDate = (new \DateTimeImmutable($postedStartDate))
+                ->modify('+1 year')
+                ->modify('-1 day')
+                ->format('Y-m-d');
+        }
+        $formValues = [
+            'plan_id' => is_scalar($postedPlanId) ? (string)$postedPlanId : '',
+            'fecha_ini' => is_scalar($postedStartDate) ? (string)$postedStartDate : '',
+            'fecha_ven' => $calculatedEndDate,
+        ];
+        $errorMessage = null;
+
+        if (Yii::$app->request->isPost) {
+            $selectedPlan = $source->clinica_id !== null
+                ? Planes::find()
+                    ->where([
+                        'id' => (int)$formValues['plan_id'],
+                        'estatus' => 'Activo',
+                        'clinica_id' => $source->clinica_id,
+                        'deleted_at' => null,
+                    ])
+                    ->one()
+                : null;
+
+            if (!$selectedPlan || (int)$selectedPlan->id === (int)$source->plan_id) {
+                $errorMessage = 'Seleccione un plan activo diferente al plan actual.';
+            } elseif (!$this->isValidContractDate($formValues['fecha_ini']) || !$this->isValidContractDate($formValues['fecha_ven'])) {
+                $errorMessage = 'Ingrese fechas de inicio y vencimiento válidas.';
+            } elseif ($formValues['fecha_ven'] < $formValues['fecha_ini']) {
+                $errorMessage = 'La fecha de vencimiento no puede ser anterior a la fecha de inicio.';
+            } elseif (!$source->user) {
+                $errorMessage = 'No se encontró el afiliado asociado al contrato.';
+            } else {
+                $transaction = Yii::$app->db->beginTransaction();
+                try {
+                    $currentSource = Contratos::findOne($sourceId);
+                    if (!$currentSource || $currentSource->estatus !== Contratos::STATUS_ACTIVO) {
+                        throw new \RuntimeException('El contrato ya no está activo y no se puede cambiar de plan.');
+                    }
+                    if ($currentSource->clinica_id === null) {
+                        throw new \RuntimeException('El contrato no tiene una clínica asignada para filtrar los planes.');
+                    }
+                    $affiliate = UserDatos::findOne($currentSource->user_id);
+                    if (!$affiliate) {
+                        throw new \RuntimeException('No se encontró el afiliado asociado al contrato.');
+                    }
+
+                    $selectedPlan = Planes::find()
+                        ->where([
+                            'id' => $selectedPlan->id,
+                            'estatus' => 'Activo',
+                            'clinica_id' => $currentSource->clinica_id,
+                            'deleted_at' => null,
+                        ])
+                        ->one();
+                    if (!$selectedPlan) {
+                        throw new \RuntimeException('El plan seleccionado ya no está disponible.');
+                    }
+
+                    $replacement = new Contratos();
+                    $replacement->setAttributes([
+                        'plan_id' => $selectedPlan->id,
+                        'ente_id' => $currentSource->ente_id,
+                        'clinica_id' => $currentSource->clinica_id,
+                        'fecha_ini' => $formValues['fecha_ini'],
+                        'fecha_ven' => $formValues['fecha_ven'],
+                        'monto' => $selectedPlan->precio,
+                        'frecuencia_pago' => $currentSource->frecuencia_pago,
+                        'sucursal' => $currentSource->sucursal,
+                        'moneda' => $currentSource->moneda ?: 'USD',
+                        'user_id' => $currentSource->user_id,
+                        'estatus' => Contratos::STATUS_REGISTRADO,
+                    ], false);
+
+                    if (!$replacement->save()) {
+                        throw new \RuntimeException('No se pudo crear el nuevo contrato: ' . json_encode($replacement->getErrors()));
+                    }
+
+                    $replacement->nrocontrato = $affiliate->cedula . '-' . date('Y') . '-' . $replacement->id;
+                    if (!$replacement->save(false)) {
+                        throw new \RuntimeException('No se pudo asignar el número al nuevo contrato.');
+                    }
+
+                    $cuotaGeneration = Cuotas::generateCuotasSimple(
+                        $replacement->id,
+                        $replacement->fecha_ini,
+                        $replacement->monto,
+                        $replacement->fecha_ven
+                    );
+                    if (empty($cuotaGeneration['success'])) {
+                        throw new \RuntimeException(
+                            'No se pudieron generar las cuotas del nuevo contrato: '
+                            . ($cuotaGeneration['error'] ?? 'Error desconocido')
+                        );
+                    }
+
+                    $anulledAt = date('Y-m-d H:i:s');
+                    $reason = 'Cambio de plan al plan "' . $selectedPlan->nombre
+                        . '" (nuevo contrato #' . $replacement->id . ').';
+                    $annulledCount = Contratos::updateAll(
+                        [
+                            'estatus' => Contratos::STATUS_ANULADO,
+                            'anulado_por' => Yii::$app->user->id,
+                            'anulado_fecha' => $anulledAt,
+                            'anulado_motivo' => $reason,
+                        ],
+                        ['id' => $sourceId, 'estatus' => Contratos::STATUS_ACTIVO]
+                    );
+                    if ($annulledCount !== 1) {
+                        throw new \RuntimeException('El contrato ya no está activo y no se puede cambiar de plan.');
+                    }
+
+                    Cuotas::updateAll(
+                        ['estatus' => 'cancelada'],
+                        [
+                            'and',
+                            ['contrato_id' => $sourceId],
+                            [
+                                'or',
+                                ['estatus' => null],
+                                ['not in', 'estatus', ['pagada', 'cancelada']],
+                            ],
+                        ]
+                    );
+
+                    $replacement->updateStatus();
+                    $transaction->commit();
+                    Yii::$app->session->setFlash(
+                        'success',
+                        'El contrato #' . $sourceId . ' fue anulado y se creó el nuevo contrato #'
+                            . $replacement->id . ' con el plan seleccionado.'
+                    );
+                    return $this->redirect($returnRoute);
+                } catch (\Throwable $e) {
+                    $transaction->rollBack();
+                    Yii::error('Error al cambiar el plan del contrato #' . $sourceId . ': ' . $e->getMessage(), __METHOD__);
+                    $errorMessage = 'No se pudo cambiar el plan: ' . $e->getMessage();
+                }
+            }
+        }
+
+        return $this->render('change-plan', [
+            'source' => $source,
+            'planOptions' => $planOptions,
+            'formValues' => $formValues,
+            'errorMessage' => $errorMessage,
+        ]);
+    }
+
+    /**
+     * Validates an HTML date value without accepting normalized invalid dates.
+     *
+     * @param string $date
+     * @return bool
+     */
+    private function isValidContractDate($date)
+    {
+        if (!is_string($date) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+            return false;
+        }
+
+        $parsed = \DateTimeImmutable::createFromFormat('!Y-m-d', $date);
+        $errors = \DateTimeImmutable::getLastErrors();
+        return $parsed !== false
+            && ($errors === false || ($errors['warning_count'] === 0 && $errors['error_count'] === 0))
+            && $parsed->format('Y-m-d') === $date;
     }
 
     /**

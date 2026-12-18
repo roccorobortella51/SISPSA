@@ -53,7 +53,7 @@ class Cuotas extends \yii\db\ActiveRecord
             [['monto', 'rate_usd_bs', 'monto_usd'], 'number'],
             [['monto', 'monto_usd'], 'number', 'numberPattern' => '/^\d+(\.\d{1,2})?$/'], // 2 decimal validation
             [['estatus'], 'string', 'max' => 20],
-            [['numero_cuota'], 'integer', 'min' => 1, 'max' => 12],
+            [['numero_cuota'], 'integer', 'min' => 1],
             ['numero_cuota', 'validateUniqueCuota'],
         ];
     }
@@ -307,9 +307,10 @@ class Cuotas extends \yii\db\ActiveRecord
      * @param int $contrato_id
      * @param string $fecha_inicio Contract start date (YYYY-MM-DD)
      * @param float $monto Monthly amount
+     * @param string|null $fecha_fin Optional contract end date
      * @return array ['success' => bool, 'cuotas' => array, 'error' => string]
      */
-    public static function generateCuotasSimple($contrato_id, $fecha_inicio, $monto)
+    public static function generateCuotasSimple($contrato_id, $fecha_inicio, $monto, $fecha_fin = null)
     {
         $transaction = Yii::$app->db->beginTransaction();
 
@@ -318,12 +319,14 @@ class Cuotas extends \yii\db\ActiveRecord
             $startDate = new \DateTime($fecha_inicio);
             $startDay = (int)$startDate->format('d');
 
-            // Calculate contract end date: 1 year from start minus 1 day
-            $contractEndDate = clone $startDate;
-            $contractEndDate->modify('+1 year');
-            $contractEndDate->modify('-1 day');
+            $contractEndDate = $fecha_fin
+                ? new \DateTime($fecha_fin)
+                : (clone $startDate)->modify('+1 year')->modify('-1 day');
+            if ($contractEndDate < $startDate) {
+                throw new \Exception('La fecha de vencimiento no puede ser anterior a la fecha de inicio.');
+            }
 
-            // Update the contract with the correct end date
+            // Preserve a caller-provided contract period; legacy callers retain the one-year default.
             $contrato = Contratos::findOne($contrato_id);
             if ($contrato) {
                 $contrato->fecha_ven = $contractEndDate->format('Y-m-d');
@@ -331,8 +334,7 @@ class Cuotas extends \yii\db\ActiveRecord
                 Yii::info("Contrato #{$contrato_id} actualizado con fecha fin: {$contrato->fecha_ven}", 'cuotas');
             }
 
-            // Generate 12 cuotas
-            for ($i = 1; $i <= 12; $i++) {
+            for ($i = 1; ; $i++) {
                 $cuota = new self();
                 $cuota->contrato_id = $contrato_id;
                 $cuota->numero_cuota = $i;
@@ -351,6 +353,10 @@ class Cuotas extends \yii\db\ActiveRecord
                     $dueDate->modify('last day of this month');
                 }
 
+                if ($dueDate > $contractEndDate) {
+                    break;
+                }
+
                 $cuota->fecha_vencimiento = $dueDate->format('Y-m-d');
 
                 // Calculate coverage period
@@ -366,6 +372,9 @@ class Cuotas extends \yii\db\ActiveRecord
                 $coverageEnd = clone $dueDate;
                 $coverageEnd->modify('+1 month');
                 $coverageEnd->modify('-1 day');
+                if ($coverageEnd > $contractEndDate) {
+                    $coverageEnd = clone $contractEndDate;
+                }
 
                 $cuota->coverage_start = $coverageStart->format('Y-m-d');
                 $cuota->coverage_end = $coverageEnd->format('Y-m-d');
@@ -380,13 +389,13 @@ class Cuotas extends \yii\db\ActiveRecord
 
             $transaction->commit();
 
-            Yii::info("✅ Generadas 12 cuotas simples para contrato #{$contrato_id}", 'cuotas');
+            Yii::info("Generadas " . count($cuotas) . " cuotas simples para contrato #{$contrato_id}", 'cuotas');
 
             return [
                 'success' => true,
                 'cuotas' => $cuotas,
                 'count' => count($cuotas),
-                'message' => '12 cuotas generadas exitosamente con vencimiento en la misma fecha de inicio'
+                'message' => count($cuotas) . ' cuotas generadas exitosamente con vencimiento en la misma fecha de inicio'
             ];
         } catch (\Exception $e) {
             $transaction->rollBack();

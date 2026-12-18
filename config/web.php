@@ -7,6 +7,7 @@ $modules = require __DIR__ . '/modules.php';
 $config = [
     'id' => 'basic',
     'basePath' => dirname(__DIR__),
+    'timeZone' => 'America/Caracas',
     'controllerNamespace' => 'app\\controllers',  // Tells Yii where to find controllers
     'bootstrap' => ['log', 'admin'],
     'language' => 'es',

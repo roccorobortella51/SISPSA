@@ -683,7 +683,6 @@ class BaremoController extends Controller
     {
         return in_array($this->currentRole(), [
             'superadmin',
-            'COORDINADOR-CLINICA',
             'GERENTE-OPERACIONES',
             'GERENTE-COMERCIALIZACION',
         ], true);

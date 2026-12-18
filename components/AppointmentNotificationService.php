@@ -77,17 +77,13 @@ class AppointmentNotificationService
     {
         $baremos = $siniestro->baremos;
         $services = [];
-        $totalCost = 0;
 
         if (!empty($baremos)) {
             foreach ($baremos as $baremo) {
                 $services[] = [
                     'name' => $baremo->nombre_servicio ?? 'Servicio médico',
                     'area' => $baremo->area ? $baremo->area->nombre : 'Sin área',
-                    'description' => $baremo->descripcion ?? '',
-                    'price' => (float)($baremo->precio ?? 0),
                 ];
-                $totalCost += (float)($baremo->precio ?? 0);
             }
         }
 
@@ -108,7 +104,6 @@ class AppointmentNotificationService
             'afiliado' => $afiliado,
             'siniestro' => $siniestro,
             'services' => $services,
-            'totalCost' => $totalCost,
             'appointmentDate' => $appointmentDate,
             'appointmentTime' => $appointmentTime,
             'clinicaName' => $clinicaName,

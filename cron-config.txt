@@ -37,3 +37,16 @@
 
 # NOTA: Asegúrate de que el usuario tenga permisos de ejecución en el script
 # y que la ruta del proyecto sea correcta.
+
+# 8. ACTUALIZACIÓN DEL TIPO DE CAMBIO BCV:
+# El comando usa la fecha "Fecha Valor" publicada por el BCV y actualiza
+# la fila de esa fecha (no crea una tasa sustituta si falla la lectura).
+# Reemplaza la ruta del proyecto por la ruta real de instalación.
+#
+# En sistemas cron que soportan CRON_TZ, consultar cada 10 minutos en Caracas
+# durante la ventana habitual de publicación, de lunes a viernes:
+CRON_TZ=America/Caracas
+*/10 15-18 * * 1-5 cd /var/www/html/sitios_yii/sipsa && ./yii tasa-cambio/sync >> runtime/logs/tasa-cambio-sync.log 2>&1
+#
+# Prueba manual:
+# cd /var/www/html/sitios_yii/sipsa && ./yii tasa-cambio/sync

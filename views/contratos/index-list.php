@@ -168,6 +168,12 @@ $statusClasses = [
                                     'target' => '_blank',
                                     'rel' => 'noopener',
                                 ]) ?>
+                                <?php if ($canCancelContracts && $status === Contratos::STATUS_ACTIVO): ?>
+                                    <?= Html::a('<i class="fas fa-exchange-alt mr-1"></i>Cambiar plan', ['/contratos/change-plan', 'id' => $contract->id], [
+                                        'class' => 'btn btn-outline-warning btn-sm ml-1',
+                                        'title' => 'Cambiar el plan de este contrato',
+                                    ]) ?>
+                                <?php endif; ?>
                                 <?php if ($canCancelContracts && $status !== Contratos::STATUS_ANULADO): ?>
                                     <?= Html::a('<i class="fas fa-ban"></i><span class="sr-only">Anular contrato</span>', ['/contratos/anular-form', 'id' => $contract->id, 'return_to_index_list' => 1], [
                                         'class' => 'btn btn-outline-danger btn-sm ml-1',

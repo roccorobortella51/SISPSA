@@ -31,10 +31,11 @@ $isReadOnly = ($rol == 'COORDINADOR-CLINICA' || $rol == 'Asesor');
 
 // --- Granular permissions ---
 // Who can create/edit baremos (add form, update button, status switch)
-$canEdit   = in_array($rol, ['superadmin', 'COORDINADOR-CLINICA', 'GERENTE-OPERACIONES', 'GERENTE-COMERCIALIZACION']);
-// Who can delete baremos (delete button) - COORDINADOR-CLINICA excluded
-$canDelete = in_array($rol, ['superadmin', 'GERENTE-OPERACIONES', 'GERENTE-COMERCIALIZACION']);
-// Who can import from Excel (COORDINADOR-CLINICA may import; Asesor may not)
+// COORDINADOR-CLINICA is now READ-ONLY (view only), same as Asesor.
+$canEdit   = in_array($rol, ['superadmin', 'GERENTE-OPERACIONES', 'GERENTE-COMERCIALIZACION'], true);
+// Who can delete baremos (delete button)
+$canDelete = in_array($rol, ['superadmin', 'GERENTE-OPERACIONES', 'GERENTE-COMERCIALIZACION'], true);
+// Who can import from Excel
 $canImport = $canEdit;
 
 // --- BREADCRUMBS ---

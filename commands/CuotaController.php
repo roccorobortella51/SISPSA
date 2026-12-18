@@ -77,7 +77,7 @@ class CuotaController extends Controller
      *
      * Rules (mutually exclusive):
      *   1. today < fecha_ini                    → Registrado
-     *   2. fecha_ini <= today <= fecha_ven      → Activo (unless vencida cuotas → Suspendido)
+     *   2. fecha_ini <= today <= fecha_ven      → Activo (unless unpaid cuotas → Registrado/Suspendido)
      *   3. today > fecha_ven                    → Vencido
      *
      * Excludes Anulado and Suspendido contracts — those are managed by the
@@ -120,13 +120,26 @@ class CuotaController extends Controller
                 continue;
             }
 
-            // ── Safety: never activate a contract that has vencida cuotas
+            // ── Safety: never activate a contract that has ANY unpaid cuota
+            // (pendiente, en_gracias, or vencida). Prepaid model: payment of
+            // the first cuota is the activation trigger, not fecha_ini.
             if ($target === self::STATUS_ACTIVO) {
-                $hasVencidas = Cuotas::find()
-                    ->where(['contrato_id' => $c->id, 'estatus' => 'vencida'])
+                $hasUnpaid = Cuotas::find()
+                    ->where(['contrato_id' => $c->id])
+                    ->andWhere([
+                        'or',
+                        ['estatus' => 'pendiente'],
+                        ['estatus' => 'en_gracias'],
+                        ['estatus' => 'vencida'],
+                    ])
                     ->exists();
-                if ($hasVencidas) {
-                    $target = self::STATUS_SUSPENDIDO;
+
+                if ($hasUnpaid) {
+                    // Stay Registrado until the first payment clears, unless
+                    // already Suspendido (which implies a vencida cuota exists).
+                    $target = $c->estatus === self::STATUS_SUSPENDIDO
+                        ? self::STATUS_SUSPENDIDO
+                        : self::STATUS_REGISTRADO;
                 }
             }
 

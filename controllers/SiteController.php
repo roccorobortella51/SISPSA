@@ -10,6 +10,7 @@ use yii\filters\VerbFilter;
 use app\models\LoginForm;
 use app\models\AgenteFuerza;
 use app\models\ContactForm;
+use app\components\TasaCambioService;
 use app\models\RmMunicipio;
 use app\models\RmParroquia;
 use app\models\RmCiudad;
@@ -1204,202 +1205,87 @@ class SiteController extends Controller
     }
 
     /**
-     * Get exchange rate with auto-population and fallback
-     * 
+     * Returns the latest recorded BCV rate effective on or before the requested date.
+     *
      * @param string|null $fecha Date in YYYY-MM-DD format
-     * @return float|string
+     * @return float
      */
     public function actionTasacambio($fecha = null)
     {
-        // Allow POST and GET
         if (Yii::$app->request->isPost) {
             $fecha = Yii::$app->request->post('fecha');
         } elseif (Yii::$app->request->isGet) {
             $fecha = Yii::$app->request->get('fecha', $fecha);
         }
 
-        if ($fecha === null) {
-            $fecha = date('Y-m-d');
+        $timeZone = new \DateTimeZone(TasaCambioService::TIME_ZONE);
+        $today = new \DateTimeImmutable('now', $timeZone);
+        if ($fecha === null || $fecha === '') {
+            $fecha = $today->format('Y-m-d');
         }
 
-        // Validate date format
-        if (!strtotime($fecha)) {
-            Yii::warning("Invalid date format: {$fecha}", 'tasa_cambio');
-            return $this->getDefaultExchangeRate();
+        if (
+            !is_string($fecha) ||
+            !preg_match('/^\d{4}-\d{2}-\d{2}$/', $fecha) ||
+            !checkdate(
+                (int)substr($fecha, 5, 2),
+                (int)substr($fecha, 8, 2),
+                (int)substr($fecha, 0, 4)
+            )
+        ) {
+            Yii::warning(
+                'Invalid date format: ' . (is_string($fecha) ? $fecha : gettype($fecha)),
+                'tasa_cambio'
+            );
+            return 0.0;
         }
 
-        // Try to get from cache first (5 minute cache)
-        $cacheKey = 'tasa_cambio_' . $fecha;
-        $cachedRate = Yii::$app->cache->get($cacheKey);
+        if ($fecha > $today->format('Y-m-d')) {
+            $futureRate = TasaCambio::find()
+                ->where(['fecha' => $fecha])
+                ->orderBy(['hora' => SORT_DESC, 'id' => SORT_DESC])
+                ->one();
+            if ($futureRate !== null) {
+                return (float)$futureRate->tasa_cambio;
+            }
 
-        if ($cachedRate !== false) {
-            return (float)$cachedRate;
+            Yii::warning("No BCV rate is available for future date {$fecha}.", 'tasa_cambio');
+            return 0.0;
         }
 
-        // Get from database
+        $todayString = $today->format('Y-m-d');
+        if ($fecha === $todayString) {
+            $attemptKey = 'tasa_cambio_sync_attempt_' . $todayString;
+            if (Yii::$app->cache->add($attemptKey, true, 300)) {
+                try {
+                    (new TasaCambioService())->synchronize();
+                } catch (\Throwable $exception) {
+                    Yii::warning(
+                        'BCV rate synchronization failed: ' . $exception->getMessage(),
+                        'tasa_cambio'
+                    );
+                }
+            }
+        }
+
         $tasa = TasaCambio::find()
-            ->where(['fecha' => $fecha])
-            ->orderBy(['hora' => SORT_DESC, 'id' => SORT_DESC])
+            ->where(['<=', 'fecha', $fecha])
+            ->orderBy(['fecha' => SORT_DESC, 'hora' => SORT_DESC, 'id' => SORT_DESC])
             ->one();
 
-        $rateValue = null;
-
         if ($tasa === null) {
-            // Try to get the rate with fallback
-            $rate = $this->getExchangeRateWithFallback($fecha);
-
-            if ($rate !== null && $rate > 0) {
-                $model = new TasaCambio();
-                $model->fecha = $fecha;
-                $model->tasa_cambio = $rate;
-                $model->hora = date('H:i:s');
-
-                if ($model->save()) {
-                    Yii::info("Created exchange rate for {$fecha}: {$rate}", 'tasa_cambio');
-                    $rateValue = $rate;
-                } else {
-                    Yii::error("Failed to save exchange rate: " . print_r($model->errors, true), 'tasa_cambio');
-                    $rateValue = $rate;
-                }
-            } else {
-                // Use default rate
-                $rateValue = $this->getDefaultExchangeRate();
-
-                // Try to save default rate
-                $model = new TasaCambio();
-                $model->fecha = $fecha;
-                $model->tasa_cambio = $rateValue;
-                $model->hora = date('H:i:s');
-                $model->save();
-            }
-        } else {
-            $rateValue = (float)$tasa->tasa_cambio;
+            Yii::warning("No recorded BCV rate is available on or before {$fecha}.", 'tasa_cambio');
+            return 0.0;
         }
 
-        // Cache for 5 minutes
-        Yii::$app->cache->set($cacheKey, $rateValue, 300);
-
-        return $rateValue;
-    }
-
-    /**
-     * Get exchange rate with multiple fallback methods
-     * 
-     * @param string $fecha Date in YYYY-MM-DD format
-     * @return float|null
-     */
-    private function getExchangeRateWithFallback($fecha)
-    {
-        // Method 1: Try to get from BCV (only for today)
-        if ($fecha === date('Y-m-d')) {
-            $rate = $this->explorartasabcv();
-            if ($rate !== null && $rate > 0) {
-                return $rate;
-            }
+        if ($tasa->fecha !== $fecha) {
+            Yii::info(
+                "Using BCV rate effective {$tasa->fecha} for requested date {$fecha}.",
+                'tasa_cambio'
+            );
         }
 
-        // Method 2: Use nearest available rate from database
-        $nearestRate = TasaCambio::find()
-            ->select(['tasa_cambio'])
-            ->where(['<=', 'fecha', $fecha])
-            ->orderBy(['fecha' => SORT_DESC, 'hora' => SORT_DESC])
-            ->limit(1)
-            ->scalar();
-
-        if ($nearestRate !== null) {
-            return (float)$nearestRate;
-        }
-
-        // Method 3: Use any available rate
-        $anyRate = TasaCambio::find()
-            ->select(['tasa_cambio'])
-            ->orderBy(['fecha' => SORT_DESC, 'hora' => SORT_DESC])
-            ->limit(1)
-            ->scalar();
-
-        if ($anyRate !== null) {
-            return (float)$anyRate;
-        }
-
-        return null;
-    }
-
-    /**
-     * Scrape BCV website for current exchange rate with multiple selectors
-     * 
-     * @return float|null
-     */
-    private function explorartasabcv()
-    {
-        $url = "https://www.bcv.org.ve/";
-
-        $context = stream_context_create([
-            'ssl' => [
-                'verify_peer' => false,
-                'verify_peer_name' => false,
-            ],
-            'http' => [
-                'timeout' => 30,
-                'user_agent' => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
-            ]
-        ]);
-
-        $html = @file_get_contents($url, false, $context);
-
-        if ($html === false) {
-            Yii::warning("Failed to fetch BCV data. Error: " .
-                (error_get_last()['message'] ?? 'Unknown error'), 'tasa_cambio');
-            return null;
-        }
-
-        $dom = new \DOMDocument();
-        libxml_use_internal_errors(true);
-        $dom->loadHTML($html);
-        $xpath = new \DOMXPath($dom);
-
-        // Try multiple selectors as BCV may change their structure
-        $selectors = [
-            "//*[@id='dolar']/div/div/div/strong",
-            "//*[contains(@class, 'dolar')]//strong",
-            "//*[contains(text(), 'Dólar')]/following::strong[1]",
-        ];
-
-        foreach ($selectors as $selector) {
-            $tasa_bcv = $xpath->query($selector);
-            if ($tasa_bcv->length > 0) {
-                $valor = str_replace(',', '.', trim($tasa_bcv->item(0)->textContent));
-                $rate = (float) $valor;
-                if ($rate > 0) {
-                    Yii::info("BCV rate fetched: {$rate}", 'tasa_cambio');
-                    return $rate;
-                }
-            }
-        }
-
-        Yii::warning("Could not find exchange rate element on BCV page", 'tasa_cambio');
-        return null;
-    }
-
-    /**
-     * Get default exchange rate with multiple fallbacks
-     * 
-     * @return float
-     */
-    private function getDefaultExchangeRate()
-    {
-        // Try to get the latest rate from database
-        $latestRate = TasaCambio::find()
-            ->select(['tasa_cambio'])
-            ->orderBy(['fecha' => SORT_DESC, 'hora' => SORT_DESC])
-            ->limit(1)
-            ->scalar();
-
-        if ($latestRate !== null) {
-            return (float)$latestRate;
-        }
-
-        // If no rate in database, use a reasonable default
-        return 36.00;
+        return (float)$tasa->tasa_cambio;
     }
 
     public function actionCuotaGenerar()
